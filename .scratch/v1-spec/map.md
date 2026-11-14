@@ -9,7 +9,7 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 ## Notes
 
 - Domain: VPN client engineering on macOS + Linux. Vocabulary in `GLOSSARY.md` (Agent, Daemon, Client, Profile, Gateway, Protocol, Engine, Tunnel).
-- Origin: KWI's FortiGate uses IKEv1 Aggressive + PSK + XAuth + DH18 + Mode Config; no maintained OSS client covers it on macOS (strongSwan ≥6.1 compiles IKEv1 out, `charon-xpc` removed). Background note: Obsidian `Clients/KWI/2026-10-27 - FortiClient alternatives for macOS-Linux -- KWI IPsec compatibility.md`. KWI credentials live in `~/Projects/DigiHelix/KWI/docs/local/access/` and must never be copied into this repo.
+- Origin: KWI's FortiGate uses IKEv1 Aggressive + PSK + XAuth + DH18 + Mode Config; the only maintained OSS Engine for it is strongSwan, whose IKEv1 is opt-in since 6.1 and slated for removal (`charon-xpc` already removed). Homebrew's 6.1.0 still builds with `--enable-ikev1`, which corrects the KWI note's "compiled out". Background note: Obsidian `Clients/KWI/2026-10-27 - FortiClient alternatives for macOS-Linux -- KWI IPsec compatibility.md`. KWI credentials live in `~/Projects/DigiHelix/KWI/docs/local/access/` and must never be copied into this repo.
 - v1 Protocols: OpenVPN (community + Access Server profiles), GlobalProtect (portal/gateway incl. SAML), FortiGate IPsec IKEv1 (anchor) and IKEv2; Forti SSL-VPN nice-to-have.
 - v1 platforms: macOS (Apple Silicon, current and current−1), Linux (Ubuntu 24.04, Debian 13, Arch/Omarchy).
 - v1 shape: Daemon + CLI + tray/menubar GUI (connect/disconnect, status, credential/OTP/XAuth prompts, SAML login host). CLI and GUI are equal Clients of one Daemon API.
@@ -18,6 +18,7 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 ## Decisions so far
 
+- [IKEv1 Aggressive+XAuth on macOS](issues/02-ikev1-on-macos.md): viable via strongSwan with IKEv1 (Homebrew 6.1.0 already enables it). Long-term options: a pinned fork or our own Rust Engine. NetworkExtension, racoon, libreswan and built-in Cisco IPSec are ruled out. Risks: Fortinet-specific XAuth/OTP rounds and unconfirmed kernel ESP on macOS 26.
 - [Engine landscape per protocol](issues/01-engine-landscape.md): openvpn2 (management socket) for OpenVPN; libopenconnect (LGPL) is the only mature library Engine and covers GP + Forti SSL; FortiGate IPsec has no healthy Engine: strongSwan IKEv1 is opt-in and being removed, libreswan has no macOS, and no Rust/Go IKEv1+XAuth client exists.
 - [Lab gateways for testing](issues/04-lab-gateways.md): CI-able fakes for OpenVPN (containers), IKEv1 (libreswan responder), GP/Forti-SSL auth (openconnect fake servers); FortiGate-VM trial as one manual lab VM; GP tunnel stage has no free lab; real KWI gateway is acceptance-only, and the Daemon never auto-retries after an auth failure.
 
