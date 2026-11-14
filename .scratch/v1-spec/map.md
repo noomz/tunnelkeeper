@@ -1,0 +1,33 @@
+# tunnelkeeper v1 spec
+
+Labels: wayfinder:map
+
+## Destination
+
+A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, per-Protocol Engine choice, privilege model, Daemon↔Client API, GUI approach, licence, and key invariants. No implementation code.
+
+## Notes
+
+- Domain: VPN client engineering on macOS + Linux. Vocabulary in `GLOSSARY.md` (Agent, Daemon, Client, Profile, Gateway, Protocol, Engine, Tunnel).
+- Origin: KWI's FortiGate uses IKEv1 Aggressive + PSK + XAuth + DH18 + Mode Config; no maintained OSS client covers it on macOS (strongSwan ≥6.1 compiles IKEv1 out, `charon-xpc` removed). Background note: Obsidian `Clients/KWI/2026-10-27 - FortiClient alternatives for macOS-Linux -- KWI IPsec compatibility.md`. KWI credentials live in `~/Projects/DigiHelix/KWI/docs/local/access/` and must never be copied into this repo.
+- v1 Protocols: OpenVPN (community + Access Server profiles), GlobalProtect (portal/gateway incl. SAML), FortiGate IPsec IKEv1 (anchor) and IKEv2; Forti SSL-VPN nice-to-have.
+- v1 platforms: macOS (Apple Silicon, current and current−1), Linux (Ubuntu 24.04, Debian 13, Arch/Omarchy).
+- v1 shape: Daemon + CLI + tray/menubar GUI (connect/disconnect, status, credential/OTP/XAuth prompts, SAML login host). CLI and GUI are equal Clients of one Daemon API.
+- Skills: `grilling` + `domain-modeling` for grilling tickets; `research` for research tickets; `prototype` for the API ticket; `spec` to write the final `SPEC.md`.
+- Tracker: local markdown under `.scratch/v1-spec/` until the repo is published.
+
+## Decisions so far
+
+## Not yet specified
+
+- Credential storage and secret flows: keychain / libsecret, OTP and XAuth prompts, SAML hand-off between Daemon and GUI.
+- Profile format and import: `.ovpn`, FortiClient XML/`.conf` exports, GlobalProtect portal URLs.
+- Kill-switch and split-tunnel semantics; DNS leak behaviour.
+- Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization.
+- Testing strategy built on the lab from "Lab gateways for testing".
+
+## Out of scope
+
+- Windows, iOS, Android.
+- Cisco AnyConnect, WireGuard, generic IKEv2 to non-Forti gateways (even if an Engine offers them free).
+- GUI profile editor (v1 edits Profiles via files/CLI).
