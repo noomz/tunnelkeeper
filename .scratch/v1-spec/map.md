@@ -18,13 +18,14 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 ## Decisions so far
 
+- [Lab gateways for testing](issues/04-lab-gateways.md): CI-able fakes for OpenVPN (containers), IKEv1 (libreswan responder), GP/Forti-SSL auth (openconnect fake servers); FortiGate-VM trial as one manual lab VM; GP tunnel stage has no free lab; real KWI gateway is acceptance-only, and the Daemon never auto-retries after an auth failure.
 ## Not yet specified
 
 - Credential storage and secret flows: keychain / libsecret, OTP and XAuth prompts, SAML hand-off between Daemon and GUI.
 - Profile format and import: `.ovpn`, FortiClient XML/`.conf` exports, GlobalProtect portal URLs.
 - Kill-switch and split-tunnel semantics; DNS leak behaviour.
 - Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization.
-- Testing strategy built on the lab from "Lab gateways for testing".
+- Testing strategy: build on the lab findings in "Lab gateways for testing" (CI fakes vs. manual FortiGate-VM vs. KWI acceptance; the GP tunnel-stage gap).
 
 ## Out of scope
 
