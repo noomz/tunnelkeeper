@@ -18,7 +18,9 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 ## Decisions so far
 
+- [Engine landscape per protocol](issues/01-engine-landscape.md): openvpn2 (management socket) for OpenVPN; libopenconnect (LGPL) is the only mature library Engine and covers GP + Forti SSL; FortiGate IPsec has no healthy Engine: strongSwan IKEv1 is opt-in and being removed, libreswan has no macOS, and no Rust/Go IKEv1+XAuth client exists.
 - [Lab gateways for testing](issues/04-lab-gateways.md): CI-able fakes for OpenVPN (containers), IKEv1 (libreswan responder), GP/Forti-SSL auth (openconnect fake servers); FortiGate-VM trial as one manual lab VM; GP tunnel stage has no free lab; real KWI gateway is acceptance-only, and the Daemon never auto-retries after an auth failure.
+
 ## Not yet specified
 
 - Credential storage and secret flows: keychain / libsecret, OTP and XAuth prompts, SAML hand-off between Daemon and GUI.
