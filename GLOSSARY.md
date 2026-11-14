@@ -29,8 +29,8 @@ The wire protocol family a Profile speaks: OpenVPN, GlobalProtect, FortiGate IPs
 _Avoid_: vendor, type
 
 **Engine**:
-The implementation that actually speaks a Protocol on the wire, whether an embedded library, a spawned program, or tunnelkeeper's own code.
-_Avoid_: backend, driver, plugin
+The program that actually speaks a Protocol on the wire, shipped inside the Agent and run under the Daemon's control. Users never install, run or configure an Engine directly.
+_Avoid_: backend, driver, plugin, dependency
 
 **Tunnel**:
 One live, Daemon-owned connection from a Profile to its Gateway, from connecting through to torn down.
