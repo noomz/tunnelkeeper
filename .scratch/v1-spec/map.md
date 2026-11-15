@@ -24,6 +24,7 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 - [IKEv1 Aggressive+XAuth on macOS](issues/02-ikev1-on-macos.md): viable via strongSwan with IKEv1 (Homebrew 6.1.0 already enables it). Long-term options: a pinned fork or our own Rust Engine. NetworkExtension, racoon, libreswan and built-in Cisco IPSec are ruled out. Risks: Fortinet-specific XAuth/OTP rounds and unconfirmed kernel ESP on macOS 26.
 - [Engine landscape per protocol](issues/01-engine-landscape.md): openvpn2 (management socket) for OpenVPN; libopenconnect (LGPL) is the only mature library Engine and covers GP + Forti SSL; FortiGate IPsec has no healthy Engine: strongSwan IKEv1 is opt-in and being removed, libreswan has no macOS, and no Rust/Go IKEv1+XAuth client exists.
 - [Lab gateways for testing](issues/04-lab-gateways.md): CI-able fakes for OpenVPN (containers), IKEv1 (libreswan responder), GP/Forti-SSL auth (openconnect fake servers); FortiGate-VM trial as one manual lab VM; GP tunnel stage has no free lab; real KWI gateway is acceptance-only, and the Daemon never auto-retries after an auth failure.
+- [Implementation language](issues/07-implementation-language.md): Rust (stable, tokio). One `tunnelkeeper` binary for Daemon and CLI. Native OS APIs (PF_ROUTE/SCDynamicStore, netlink/resolved D-Bus). `unsafe` only in a platform crate. Targets: macOS arm64, Linux x86_64 + aarch64 glibc. The GUI language stays open.
 
 ## Not yet specified
 
