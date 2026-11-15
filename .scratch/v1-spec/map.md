@@ -25,11 +25,12 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 - [Engine landscape per protocol](issues/01-engine-landscape.md): openvpn2 (management socket) for OpenVPN; libopenconnect (LGPL) is the only mature library Engine and covers GP + Forti SSL; FortiGate IPsec has no healthy Engine: strongSwan IKEv1 is opt-in and being removed, libreswan has no macOS, and no Rust/Go IKEv1+XAuth client exists.
 - [Lab gateways for testing](issues/04-lab-gateways.md): CI-able fakes for OpenVPN (containers), IKEv1 (libreswan responder), GP/Forti-SSL auth (openconnect fake servers); FortiGate-VM trial as one manual lab VM; GP tunnel stage has no free lab; real KWI gateway is acceptance-only, and the Daemon never auto-retries after an auth failure.
 - [Implementation language](issues/07-implementation-language.md): Rust (stable, tokio). One `tunnelkeeper` binary for Daemon and CLI. Native OS APIs (PF_ROUTE/SCDynamicStore, netlink/resolved D-Bus). `unsafe` only in a platform crate. Targets: macOS arm64, Linux x86_64 + aarch64 glibc. The GUI language stays open.
+- [Daemon ↔ Client API](issues/08-daemon-client-api.md): one root-owned Unix socket (0660, `tunnelkeeper` group) carrying JSON lines, with the caller's uid from peer credentials and group-wide control. A `hello`/`snapshot` handshake, then events with a `seq` number. Every prompt goes to every Client and the first answer wins. Requests carry prompt and Tunnel ids. Secret fields are typed, with `remember`/`forget` reserved. Ctrl-C detaches. A full tunnel may run alongside split Tunnels. Prototype on branch `prototype/daemon-client-api`.
 
 ## Not yet specified
 
-- Profile format and import: `.ovpn`, FortiClient XML/`.conf` exports, GlobalProtect portal URLs.
-- Kill-switch and split-tunnel semantics; DNS leak behaviour.
+- Profile format and import: `.ovpn`, FortiClient XML/`.conf` exports, GlobalProtect portal URLs; plus the API's Profile discovery messages (list, validate, profiles-changed), reserved by "Daemon ↔ Client API".
+- Kill-switch and split-tunnel semantics; DNS leak behaviour. Fixed by "Daemon ↔ Client API": a full tunnel may run alongside split Tunnels, split routes win by longest prefix and match-domain, and the Daemon pins host routes to each Gateway.
 - Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization; whether an ad-hoc-signed `SMAppService.daemon` registers cleanly on Apple Silicon (unverified; likely a task ticket); the Engine build pipeline (pinned versions, build flags, security-update tracking, a frozen IKEv1 strongSwan, possibly two charon builds).
 - Testing strategy: build on the lab findings in "Lab gateways for testing" (CI fakes vs. manual FortiGate-VM vs. KWI acceptance; the GP tunnel-stage gap).
 
