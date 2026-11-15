@@ -18,6 +18,7 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 ## Decisions so far
 
+- [Daemon architecture and privilege model](issues/06-daemon-architecture.md): one privileged, always-on Daemon (macOS root LaunchDaemon + utun; Linux root uid with bounded caps under systemd). Engines are its children and die with it; a state journal reverts leftovers on start. Only the Daemon applies routes/DNS. One charon per strongSwan build. Tunnels outlive Clients; several may run at once, with conflicts refused ([ADR 0002](../../docs/adr/0002-single-privileged-daemon.md)).
 - [Build vs. wrap per protocol](issues/05-build-vs-wrap.md): wrap everything in v1. The Daemon spawns bundled, pinned Engines: openvpn2, openconnect (GP + Forti SSL) and strongSwan (IKEv1 + IKEv2). The user installs only tunnelkeeper. IKEv1 freezes on the last capable strongSwan release; reopen if the KWI probe fails ([ADR 0001](../../docs/adr/0001-wrap-spawned-bundled-engines.md)).
 - [Tunnel plumbing per OS](issues/03-tunnel-plumbing.md): macOS has two real paths: a root LaunchDaemon + utun + scutil DNS (free, works with spawned Engines) or a NetworkExtension system extension (paid Apple account, library or own-code Engines only). Linux: tun or XFRM, netlink, per-link systemd-resolved, coexisting with NM (no NM plugin), CAP_NET_ADMIN.
 - [IKEv1 Aggressive+XAuth on macOS](issues/02-ikev1-on-macos.md): viable via strongSwan with IKEv1 (Homebrew 6.1.0 already enables it). Long-term options: a pinned fork or our own Rust Engine. NetworkExtension, racoon, libreswan and built-in Cisco IPSec are ruled out. Risks: Fortinet-specific XAuth/OTP rounds and unconfirmed kernel ESP on macOS 26.
@@ -26,15 +27,15 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 ## Not yet specified
 
-- Credential storage and secret flows: keychain / libsecret, OTP and XAuth prompts, SAML hand-off between Daemon and GUI.
 - Profile format and import: `.ovpn`, FortiClient XML/`.conf` exports, GlobalProtect portal URLs.
 - Kill-switch and split-tunnel semantics; DNS leak behaviour.
-- Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization; whether the project holds a paid Apple Developer account (gates the NetworkExtension path); the Engine build pipeline (pinned versions, build flags, security-update tracking, a frozen IKEv1 strongSwan, possibly two charon builds).
+- Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization; whether an ad-hoc-signed `SMAppService.daemon` registers cleanly on Apple Silicon (unverified; likely a task ticket); the Engine build pipeline (pinned versions, build flags, security-update tracking, a frozen IKEv1 strongSwan, possibly two charon builds).
 - Testing strategy: build on the lab findings in "Lab gateways for testing" (CI fakes vs. manual FortiGate-VM vs. KWI acceptance; the GP tunnel-stage gap).
 
 ## Out of scope
 
 - Windows, iOS, Android.
+- macOS NetworkExtension (system extension) path: needs library or own-code Engines and a paid Apple account; v1 uses a root LaunchDaemon + utun (see "Daemon architecture and privilege model").
 - Cisco AnyConnect, WireGuard, generic IKEv2 to non-Forti gateways (even if an Engine offers them free).
 - GUI profile editor (v1 edits Profiles via files/CLI).
 - Our own Rust IKEv1 Engine: a post-v1 hedge, triggered when upstream removes IKEv1 and backports to the frozen strongSwan become impractical (see "Build vs. wrap per protocol").
