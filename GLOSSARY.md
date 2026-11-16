@@ -36,6 +36,10 @@ _Avoid_: backend, driver, plugin, dependency
 One live, Daemon-owned connection from a Profile to its Gateway, from connecting through to torn down.
 _Avoid_: session, connection, link
 
+**Prompt**:
+A request from the Daemon for input that only the user can give (a password, OTP, XAuth answer or SAML login) before a Tunnel can proceed. Any Client may answer it, and the first answer wins.
+_Avoid_: dialog, challenge, popup
+
 **FortiGate IPsec**:
 FortiClient's IPsec dial-up mode; in v1 the anchor case is IKEv1 Aggressive with PSK + XAuth + Mode Config.
 _Avoid_: FortiClient (names the vendor app, not the protocol)
