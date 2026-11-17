@@ -51,3 +51,5 @@ Decided on 2026-11-15 using a logic prototype, a Codex gpt-6-astra code review o
 **CLI and concurrency**
 12. **Ctrl-C on `tunnelkeeper connect` detaches.** The Tunnel keeps connecting, and the CLI prints the Tunnel id and `tunnelkeeper disconnect <id>`. `connect` shows only prompts for its own Tunnel, using `requested_by`.
 13. **A full tunnel may run alongside split Tunnels.** Admission does not depend on connect order. Split routes win by longest prefix and match-domain. The Daemon pins a host route to each Gateway through the physical interface, so the full tunnel cannot swallow a split Tunnel's own traffic. Overlap means overlapping CIDR ranges or domain suffixes, never string equality.
+
+Amended by "Credential storage and secret flows" (2026-11-17): point 10's reserved `remember` flag and `forget` command are dropped, because saving secrets is local to each Client. The Daemon now keeps a Tunnel's reusable answers in memory for that Tunnel's lifetime, so it no longer re-prompts after a reconnect. A cert/key may be an `answer` value (a typed secret blob).
