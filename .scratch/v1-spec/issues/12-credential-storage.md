@@ -45,4 +45,4 @@ Decided on 2026-11-17 by grilling. A click-through mock helped the discussion: h
 - A per-user `CredentialStore` process runs next to its root helper.
 - So we import FortiClient settings only, never its secrets. `vpn.plist` carries every IKE parameter, which makes it a good Profile-import source.
 
-**Follow-up:** "Check macOS keychain prompts for ad-hoc-signed builds" (task ticket 13).
+**Follow-up:** "Check macOS keychain prompts for signed builds" (task ticket 13).

@@ -14,6 +14,7 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 - v1 platforms: macOS (Apple Silicon, current and current−1), Linux (Ubuntu 24.04, Debian 13, Arch/Omarchy).
 - v1 shape: Daemon + CLI + tray/menubar GUI (connect/disconnect, status, credential/OTP/XAuth prompts, SAML login host). CLI and GUI are equal Clients of one Daemon API.
 - Skills: `grilling` + `domain-modeling` for grilling tickets; `research` for research tickets; `prototype` for the API ticket; `spec` to write the final `SPEC.md`.
+- macOS signing: the maintainer's Developer ID Application identity is available (2026-11-17). Release builds are Developer ID signed and can be notarized. Keep the identity and its team details out of this repo.
 - Tracker: local markdown under `.scratch/v1-spec/` until the repo is published.
 
 ## Decisions so far
@@ -34,13 +35,13 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 - Profile format and import: `.ovpn` (an inline key moves into the user's keychain on import), FortiClient XML/`.conf` exports and FortiClient's `vpn.plist` (settings only, never its `AuthInfo` secrets, per "Credential storage and secret flows"), GlobalProtect portal URLs; plus the API's Profile discovery messages (list, validate, profiles-changed), reserved by "Daemon ↔ Client API".
 - Kill-switch and split-tunnel semantics; DNS leak behaviour. Any always-on or pre-login connect would need a Daemon-owned secret store ("Credential storage and secret flows" rules one out for v1). Fixed by "Daemon ↔ Client API": a full tunnel may run alongside split Tunnels, split routes win by longest prefix and match-domain, and the Daemon pins host routes to each Gateway.
-- Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization (the GUI app bundle and its LaunchAgent / login item too); the Linux split into `tunnelkeeper` + `tunnelkeeper-gui` is fixed by "GUI toolkit: native vs. cross-platform"; whether an ad-hoc-signed `SMAppService.daemon` registers cleanly on Apple Silicon (unverified; likely a task ticket); the signing choice also depends on "Check macOS keychain prompts for ad-hoc-signed builds"; the Engine build pipeline (pinned versions, build flags, security-update tracking, a frozen IKEv1 strongSwan, possibly two charon builds, emitting the per-release source tarballs and `THIRD-PARTY-LICENSES` that "Licence" requires).
+- Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization (the GUI app bundle and its LaunchAgent / login item too); the Linux split into `tunnelkeeper` + `tunnelkeeper-gui` is fixed by "GUI toolkit: native vs. cross-platform"; Developer ID signing and notarization (the identity is available; notarytool credentials, a Developer ID Installer certificate if we ship a .pkg, and `SMAppService.daemon` registration of a Developer-ID-signed bundle are unverified); keychain item ACLs depend on "Check macOS keychain prompts for signed builds"; the Engine build pipeline (pinned versions, build flags, security-update tracking, a frozen IKEv1 strongSwan, possibly two charon builds, emitting the per-release source tarballs and `THIRD-PARTY-LICENSES` that "Licence" requires).
 - Testing strategy: build on the lab findings in "Lab gateways for testing" (CI fakes vs. manual FortiGate-VM vs. KWI acceptance; the GP tunnel-stage gap).
 
 ## Out of scope
 
 - Windows, iOS, Android.
-- macOS NetworkExtension (system extension) path: needs library or own-code Engines and a paid Apple account; v1 uses a root LaunchDaemon + utun (see "Daemon architecture and privilege model").
+- macOS NetworkExtension (system extension) path: needs library or own-code Engines (a paid Apple account is now available, so only the Engine reason remains); v1 uses a root LaunchDaemon + utun (see "Daemon architecture and privilege model").
 - Cisco AnyConnect, WireGuard, generic IKEv2 to non-Forti gateways (even if an Engine offers them free).
 - GUI profile editor (v1 edits Profiles via files/CLI).
 - Our own Rust IKEv1 Engine: a post-v1 hedge, triggered when upstream removes IKEv1 and backports to the frozen strongSwan become impractical (see "Build vs. wrap per protocol").

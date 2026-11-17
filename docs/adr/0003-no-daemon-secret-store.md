@@ -15,4 +15,4 @@ The Daemon never writes a secret to disk, including Engine config and temp files
 - No Tunnel can start without a logged-in Client, so v1 has no boot-time or pre-login connect.
 - A reconnect after a network drop works without a Client (from Daemon memory). A brand-new connect always needs one.
 - The API's reserved `remember` flag and `forget` command are dropped; saving is local to each Client.
-- On macOS the keychain access dialogs depend on code signing (see "Check macOS keychain prompts for ad-hoc-signed builds").
+- On macOS the keychain access dialogs depend on code signing (Developer ID release builds; see "Check macOS keychain prompts for signed builds").
