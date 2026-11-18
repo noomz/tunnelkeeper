@@ -25,6 +25,6 @@ Decided in a grilling session on 2026-11-14. Rationale: [ADR 0001](../../../docs
    - Forti SSL-VPN → openconnect `fortinet`;
    - FortiGate IPsec IKEv1 + IKEv2 → strongSwan charon.
    No openfortivpn and no openvpn3.
-4. **One install, Engines included.** The user installs only tunnelkeeper. Pinned Engine builds ship inside the package. strongSwan is built with `--enable-ikev1` plus openssl (modp8192), xauth-generic and unity, and on macOS kernel-libipsec + kernel-pfkey/pfroute. For openvpn2 and openconnect only, a system binary may be used as an override.
+4. **One install, Engines included.** _(Amended by "Engine build pipeline": no `kernel-libipsec`, no DNS/route plugins, no system-binary override.)_ The user installs only tunnelkeeper. Pinned Engine builds ship inside the package. strongSwan is built with `--enable-ikev1` plus openssl (modp8192), xauth-generic and unity, and on macOS kernel-libipsec + kernel-pfkey/pfroute. For openvpn2 and openconnect only, a system binary may be used as an override.
 5. **IKEv1 countdown.** When upstream removes IKEv1, the IKEv1 Engine freezes on the last IKEv1-capable strongSwan release and gets only security backports. IKEv2 keeps tracking upstream, which may mean two charon builds. Our own Rust IKEv1 Engine is out of scope for v1.
 6. **Conditional on the probe.** If "Probe KWI with Homebrew strongSwan" shows a Fortinet-specific XAuth round that charon can't complete, this decision reopens for FortiGate IPsec only.

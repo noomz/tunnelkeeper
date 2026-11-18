@@ -20,3 +20,11 @@ The Daemon spawns each Engine as a supervised child process and drives it over i
 - We maintain a build pipeline for three C Engines on macOS and Linux, and eventually a frozen strongSwan fork.
 - Spawned Engines rule out the macOS NetworkExtension path for v1. The macOS Daemon runs as a root process using utun.
 - The decision is conditional: a Fortinet-specific XAuth round that charon cannot complete reopens it for FortiGate IPsec.
+
+## Amendment · 2026-11-18
+
+"Engine build pipeline" changed these details. The decision itself stands.
+- **No system-binary override.** Only the bundled Engines run, openvpn2 and openconnect included.
+- **strongSwan build.** `kernel-libipsec` is dropped, because the KWI probe showed that kernel ESP (`kernel-pfkey`) works. The DNS and route plugins (`osx-attr`, `resolve`, `attr`, `updown`) are left out, because only the Daemon applies routes and DNS. Plugins are compiled into one static charon.
+- **One charon for now.** It serves IKEv1 and IKEv2 until an upstream release drops IKEv1.
+- **Engines are self-contained.** Each one links only OS libraries dynamically. openconnect uses OpenSSL, not GnuTLS, unless the lab gates fail.
