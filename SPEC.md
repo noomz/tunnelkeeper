@@ -128,10 +128,10 @@ Open-source VPN Agent for macOS + Linux. One privileged Daemon owns every Tunnel
 - L0 every PR, no root: unit + Daemon state-machine tests on in-memory platform fake + scripted fake Engines (openvpn mgmt, VICI, openconnect hook). Runners `macos-26`, `ubuntu-24.04` x64 + arm64.
 - L1 every PR, root, Linux `ubuntu-24.04` x64: real bundled Engines vs CI fakes (OpenVPN community + `openvpn/openvpn-as` containers, libreswan IKEv1 Aggressive+XAuth+Mode Config responder, strongSwan IKEv2 responder, openconnect `fake-gp-server.py` + `fake-fortinet-server.py`); one netns per test. Nightly: `ubuntu-24.04-arm`, Debian 13 + Arch in KVM VMs.
 - L2 every PR, root, hosted `macos-26`: same suite. macOS 27: local per-release script (maintainer Mac or Tart VM) until GitHub ships `macos-27`. Runner labels pinned, never `-latest`.
-- L3 manual per release: FortiGate-VM lab — IKEv1 Aggressive+XAuth, IKEv2 `psk+eap`, Forti SSL + DTLS.
+- L3 optional, manual, not a release gate: real FortiGate with paid/NFR licence when one exists — IKEv1 Aggressive+XAuth, IKEv2 `psk+eap`, Forti SSL + DTLS. None today (T6 fail, 2026-11-18): FortiOS 8.0.2 build0251 eval licence = "low encryption operation only" (product UI; 8.0.2 docs omit it), qemu/KVM trial activation refused (`Invalid serial number`); SSL-VPN tunnel mode gone ≥7.6.3. Coverage meanwhile: IKEv1 = L1 libreswan fake + L4 KWI; IKEv2 `psk+eap` = L1 strongSwan responder only; Forti SSL = L1 `fake-fortinet-server.py` auth-only.
 - L4 manual per release: one clean KWI acceptance run on macOS 27 with **bundled** charon (dedicated test user, agreed window, no failed-credential tests) + manual GUI checklist (macOS 27 + Omarchy).
-- Gates: normal release = L0–L2 green (incl. nightly) + L3 + L4. CVE release = L0–L2 (+L4 if charon changed). Any charon change incl. backport = L0–L2 + L4. Major openconnect/openvpn2/OpenSSL bump = L0–L2 + affected L3 items. Minor/patch = L0–L2.
-- GP tunnel stage (HTTPS + ESP) has no lab: ships labelled "GP: tunnel unverified" until first real-Gateway community report, which then joins L4.
+- Gates: normal release = L0–L2 green (incl. nightly) + L4. CVE release = L0–L2 (+L4 if charon changed). Any charon change incl. backport = L0–L2 + L4. Major openconnect/openvpn2/OpenSSL bump = L0–L2 (+L4 if charon; + affected L3 items when an L3 lab exists). Minor/patch = L0–L2.
+- No lab for GP tunnel stage (HTTPS + ESP), Forti SSL tunnel + DTLS, FortiGate IKEv2: ship labelled "GP: tunnel unverified", "Forti SSL: tunnel unverified", "FortiGate IKEv2: unverified" until first real-Gateway community report (or L3 lab), which then joins L4.
 
 ## §I — interfaces
 
@@ -229,9 +229,9 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T35 | . | Linux packaging: `.deb` split, hardened systemd unit, group postinst, prerm/purge, xdg autostart, signed apt repo, AUR `-bin` | I.pkg,I.os |
 | T36 | . | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check | V8,V29,I.pkg |
 | T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
-| T38 | . | Gate openconnect OpenSSL backend: fake servers (L1) + Forti SSL DTLS (L3). Fail → GnuTLS build | I.engine |
-| T39 | . | L3 checklist doc (FortiGate-VM: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
-| T40 | . | Docs: README (non-affiliation, GP tunnel unverified), AppIndicator on Debian GNOME, keychain item removal, `routes` hint for FortiGate IPsec, dev signing identity | I.cli |
+| T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
+| T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
+| T40 | . | Docs: README (non-affiliation, unverified labels: GP tunnel, Forti SSL tunnel, FortiGate IKEv2), AppIndicator on Debian GNOME, keychain item removal, `routes` hint for FortiGate IPsec, dev signing identity | I.cli |
 
 ## §B — bugs
 
