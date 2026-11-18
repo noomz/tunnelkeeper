@@ -147,7 +147,7 @@ def tcpdump_sees(ifname, host, trigger, timeout=10):
 
 def client_args(work, unit, mgmt, extra):
     # --persist-key: after --user nobody the restart cannot re-read key files.
-    return ["--client", "--dev", "utun", "--dev-node", f"utun{unit}", "--proto", "udp4",
+    return ["--client", "--dev", "tun", "--dev-node", f"utun{unit}", "--proto", "udp4",
             "--remote", "127.0.0.1", str(PORT), "--nobind", "--remote-cert-tls", "server",
             "--ca", f"{work}/ca.crt", "--cert", f"{work}/client.crt", "--key", f"{work}/client.key",
             "--ifconfig-noexec", "--route-noexec",
@@ -172,7 +172,7 @@ try:
     srv_unit, cli_a_unit, cli_unit = base, base + 1, base + 2
     srv_if, ifname = f"utun{srv_unit}", f"utun{cli_unit}"
 
-    srv = start(["--mode", "server", "--tls-server", "--dev", "utun", "--dev-node", srv_if,
+    srv = start(["--mode", "server", "--tls-server", "--dev", "tun", "--dev-node", srv_if,
                  "--proto", "udp4", "--local", "127.0.0.1", "--port", str(PORT),
                  "--topology", "subnet", "--server", "198.18.0.0", "255.255.255.0",
                  "--ca", f"{work}/ca.crt", "--cert", f"{work}/server.crt", "--key", f"{work}/server.key",
