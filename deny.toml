@@ -31,7 +31,16 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []
 
 [advisories]
-ignore = []
+# Unmaintained notices only (no vulnerability), pulled in by Tauri 2 (tunnelkeeper-gui); no maintained
+# replacement upstream yet. Revisit when tauri/tray-icon move off gtk-rs 0.18 and urlpattern 0.3.
+ignore = [
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error via glib-macros 0.18 (gtk3 tray on Linux, tauri tray-icon); build-time macro only" },
+    { id = "RUSTSEC-2025-0075", reason = "unic-char-range via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
+    { id = "RUSTSEC-2025-0080", reason = "unic-common via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
+    { id = "RUSTSEC-2025-0081", reason = "unic-char-property via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
+    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
+    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
+]
 
 [bans]
 multiple-versions = "warn"
