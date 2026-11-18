@@ -3987,7 +3987,11 @@ version = "0.1.0"
 name = "tunnelkeeper-daemon"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
+ "tracing",
  "tunnelkeeper-api",
  "tunnelkeeper-platform",
  "tunnelkeeper-profile",
