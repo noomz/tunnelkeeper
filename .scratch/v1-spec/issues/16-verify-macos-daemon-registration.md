@@ -47,6 +47,6 @@ Signing was inside-out (the nested binary first, then the app), with `--options 
 5. **Notarization works with the existing notarytool keychain profile** for this team (the profile name and secret are kept out of this repo). There is no Developer ID **Installer** certificate (`security find-identity -v` lists only Developer ID Application). Shipping a `.pkg` would need one; a `.dmg`/zip/cask does not.
 6. The real GUI is Tauri, so it will call `SMAppService` through Rust FFI (objc2 or a small Swift shim). Not tested here.
 
-**Not recorded:** which "Background Items Added" notifications appeared for steps 2 and 4. The maintainer was not asked again.
+**Notifications:** a background-items notification appeared during the approval steps, and the maintainer allowed it. Whether step 2 (SMAppService) or step 4 (the plain plist) raised it, or both, was not told apart.
 
 Probe sources, scripts and raw logs: outside this repo (session scratchpad), with the team ID redacted. Cleanup: the probe's SMAppService entries are unregistered. The plain daemon is removed by the maintainer's sudo cleanup script. `sfltool resetbtm` was not used.
