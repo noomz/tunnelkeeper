@@ -32,12 +32,14 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 - [Credential storage and secret flows](issues/12-credential-storage.md): the Daemon stores no secrets on disk, Engine files included. Reusable secrets live in tunnelkeeper's own items in the user's keychain or libsecret, written by the Client only after the Gateway accepts them. Clients answer silently from them, and a rejected item is marked stale. The Daemon keeps a Tunnel's secrets in locked memory for its lifetime, so it can reconnect without a Client. OTPs and IdP sessions are never stored. SAML opens in the browser first, with the built-in window as fallback. `remember`/`forget` are dropped. There is no pre-login connect ([ADR 0003](../../docs/adr/0003-no-daemon-secret-store.md)).
 - [Probe KWI with Homebrew strongSwan](issues/11-probe-kwi-homebrew-strongswan.md): stock Homebrew strongSwan 6.1.0 brings up a working KWI Tunnel on macOS 27 with kernel ESP over NAT-T. DH18 is accepted, XAuth is a single round (no Fortinet extras), and Mode Config gives a VIP plus DNS. Phase 2 accepts only the exact proposal; KWI routes no internet traffic through the tunnel.
 - [Check macOS keychain prompts for signed builds](issues/13-macos-keychain-acl.md): with Developer ID, items are written with an ACL that trusts both the CLI and the GUI. Reads are then silent across upgrades and moves (matching is by identifier + team). Ad-hoc builds prompt on every rebuild, so dev builds use a stable certificate. The data-protection keychain is out for a bare CLI (AMFI kills it without a provisioning profile).
+- [Routing, kill-switch and DNS-leak semantics](issues/14-routing-killswitch-dns.md): effective routes (pushed, replaced by Profile `routes`, minus `exclude`) decide full vs. split. No kill-switch; fail-open-but-clean stays. IPv6 is blackholed under an IPv4-only full tunnel. Full-tunnel DNS is primary by routing; split DNS uses match-domains only (none → no DNS + warning). IPsec routes outside the traffic selectors fail the Tunnel. Routes stay up while reconnecting. `autoconnect` is GUI-only.
 
 ## Not yet specified
 
 ## Out of scope
 
 - Windows, iOS, Android.
+- Firewall kill-switch (PF anchor / nftables): a post-v1 opt-in; v1 stays fail-open-but-clean, with routes held only while reconnecting (see "Routing, kill-switch and DNS-leak semantics").
 - macOS NetworkExtension (system extension) path: needs library or own-code Engines (a paid Apple account is now available, so only the Engine reason remains); v1 uses a root LaunchDaemon + utun (see "Daemon architecture and privilege model").
 - Cisco AnyConnect, WireGuard, generic IKEv2 to non-Forti gateways (even if an Engine offers them free).
 - GUI profile editor (v1 edits Profiles via files/CLI).
