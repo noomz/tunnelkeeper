@@ -81,6 +81,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: macos_root_probe
         run: sudo ci/macos_root_probe.sh
+      # T3 spike: openvpn2 on a utun with -noexec while the Daemon applies.
+      - name: install openvpn
+        run: brew install openvpn
+      - name: macos_openvpn_utun_probe
+        run: sudo ci/macos_openvpn_utun_probe.sh "$(brew --prefix)/sbin/openvpn"
 
   dco:
     if: github.event_name == 'pull_request'
