@@ -35,11 +35,6 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 ## Not yet specified
 
-- Profile format and import: `.ovpn` (an inline key moves into the user's keychain on import), FortiClient XML/`.conf` exports and FortiClient's `vpn.plist` (settings only, never its `AuthInfo` secrets, per "Credential storage and secret flows"), GlobalProtect portal URLs (a Profile must carry the gateway's exact phase 2 proposals: KWI refused a mixed one, per "Probe KWI with Homebrew strongSwan"); plus the API's Profile discovery messages (list, validate, profiles-changed), reserved by "Daemon ↔ Client API".
-- Kill-switch and split-tunnel semantics; DNS leak behaviour. KWI pushes no split networks yet routes no internet traffic, so a 0.0.0.0/0 Tunnel leaves the machine offline except for KWI ("Probe KWI with Homebrew strongSwan"). Any always-on or pre-login connect would need a Daemon-owned secret store ("Credential storage and secret flows" rules one out for v1). Fixed by "Daemon ↔ Client API": a full tunnel may run alongside split Tunnels, split routes win by longest prefix and match-domain, and the Daemon pins host routes to each Gateway.
-- Packaging and distribution: Homebrew cask, .deb, AUR, macOS signing/notarization (the GUI app bundle and its LaunchAgent / login item too); the Linux split into `tunnelkeeper` + `tunnelkeeper-gui` is fixed by "GUI toolkit: native vs. cross-platform"; Developer ID signing and notarization (the identity is available; notarytool credentials, a Developer ID Installer certificate if we ship a .pkg, and `SMAppService.daemon` registration of a Developer-ID-signed bundle are unverified); constraint from "Check macOS keychain prompts for signed builds": a keychain item must trust both the CLI and the GUI, so both binaries must be on disk when a Client writes it (for example, the CLI inside the GUI bundle), and dev builds need a stable signing identity; the Engine build pipeline (pinned versions, build flags, security-update tracking, a frozen IKEv1 strongSwan, possibly two charon builds, emitting the per-release source tarballs and `THIRD-PARTY-LICENSES` that "Licence" requires).
-- Testing strategy: build on the lab findings in "Lab gateways for testing" (CI fakes vs. manual FortiGate-VM vs. KWI acceptance; the GP tunnel-stage gap).
-
 ## Out of scope
 
 - Windows, iOS, Android.
