@@ -8,5 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
+[[bin]]
+name = "tunnelkeeper-gui"
+path = "src/main.rs"
 
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tunnelkeeper-platform.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

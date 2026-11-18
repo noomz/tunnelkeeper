@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tunnelkeeper",
+  "mainBinaryName": "tunnelkeeper-gui",
+  "identifier": "space.noomz.tunnelkeeper",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "26.0",
+      "files": {
+        "MacOS/tunnelkeeper": "../../target/release/tunnelkeeper",
+        "Library/LaunchDaemons/space.noomz.tunnelkeeper.daemon.plist": "macos/space.noomz.tunnelkeeper.daemon.plist"
+      },
+      "infoPlist": "macos/Info.plist"
+    }
+  }
+}
