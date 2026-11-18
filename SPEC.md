@@ -18,11 +18,12 @@ Open-source VPN Agent for macOS + Linux. One privileged Daemon owns every Tunnel
 
 | Protocol | Engine | control channel |
 |---|---|---|
-| OpenVPN (community + Access Server) | openvpn2 2.7.9 | management unix socket; `--route-noexec` `--ifconfig-noexec`; push data read via mgmt |
+| OpenVPN (community + Access Server) | openvpn2 2.7.9 | management unix socket + `--management-hold` (re-armed each restart → Daemon paces reconnect); macOS `--dev tun --dev-node utunN` (Daemon picks N); `--route-noexec` `--ifconfig-noexec` `--dns-updown disable`; push data = `>LOG` `PUSH_REPLY` (verb ≥3) + VIP in `>STATE` |
 | GlobalProtect | openconnect 9.21 `gp` | CLI: `--authenticate` → cookie → `--cookie-on-stdin`; `--script` = `tunnelkeeper engine-hook` |
 | Forti SSL-VPN | openconnect 9.21 `fortinet` | same as GP |
 | FortiGate IPsec IKEv1 + IKEv2 | strongSwan charon 6.1.0 | VICI |
 
+- T3 spike (hosted macos-26, openvpn 2.7.8/2.7.9): utun + `-noexec` usable, Daemon applies addr + routes, data both ways. openvpn 2.7 default `--dns-updown` writes DNS despite `-noexec` → always pass `disable`. `--persist-tun --persist-key` keep utun + Daemon apply across SIGUSR1 under `--user nobody`.
 - Only bundled Engines run. Self-contained: link only OS libs dynamically, all else static. OpenSSL 3.5.x LTS shared crypto for all three. Pins in `engines/engines.lock` (version, URL, sha256, upstream signing key per Engine + static dep: OpenSSL, lz4, lzo 2.10, libxml2, zlib).
 - strongSwan: one monolithic static charon (`--enable-monolithic --enable-static --disable-shared`, `--enable-ikev1`, `--with-piddir=/var/run/tunnelkeeper`) serves IKEv1 + IKEv2. Plugins: `ikev1 ikev2 openssl nonce random vici socket-default xauth-generic unity eap-identity eap-mschapv2` + `kernel-pfkey kernel-pfroute` (macOS) / `kernel-netlink` (Linux). Not built: `osx-attr resolve attr updown kernel-libipsec pubkey x509 pkcs11 stroke`. Daemon writes root-only 0600 `strongswan.conf` in `/var/run/tunnelkeeper/` each start, passed via `STRONGSWAN_CONF`: `load_modular = no`, plugin list, VICI `unix:///var/run/tunnelkeeper/charon.vici` (0600), `install_routes = no`. charon reads no `ipsec.conf`/`swanctl.conf`/`/etc/strongswan*`.
 - IKEv1 countdown: when an upstream release drops IKEv1 → split into frozen IKEv1 charon (backports only, by maintainer) + current IKEv2 charon. Backports impractical → triggers out-of-scope Rust IKEv1 Engine.
@@ -142,7 +143,7 @@ Open-source VPN Agent for macOS + Linux. One privileged Daemon owns every Tunnel
 Each invariant names its test (automated) or checklist item (manual). V30 enforces the mapping.
 
 - V1: After Daemon start, nothing it applied in an earlier run (route, DNS entry, interface, IPv6 blackhole, Gateway host pin) remains; Tunnels = 0. test: `journal_cleanup_after_kill9` (L1/L2: kill -9 mid-Tunnel, restart, routes + DNS clean).
-- V2: Only Daemon applies routes, DNS, VIP. Engines run with route/DNS side effects off (openvpn `-noexec`, charon `install_routes = no` + no DNS/route plugins, openconnect `--script` = `engine-hook` that only forwards). test: `engines_apply_nothing` (L1: Engine up with Daemon apply stubbed → no route/DNS change).
+- V2: Only Daemon applies routes, DNS, VIP. Engines run with route/DNS side effects off (openvpn `-noexec` + `--dns-updown disable`, charon `install_routes = no` + no DNS/route plugins, openconnect `--script` = `engine-hook` that only forwards). test: `engines_apply_nothing` (L1: Engine up with Daemon apply stubbed → no route/DNS change).
 - V3: Never auto-retry after `auth_failed` or unclassified Engine failure; exactly one attempt. test: `no_retry_after_auth_failure` (fake rejects once).
 - V4: Reconnect with backoff only after transport/network failure. test: `reconnect_only_on_transport_failure` (L0).
 - V5: No secret on disk: no Engine config/temp file, journal, log or Profile holds one. test: `no_secrets_on_disk` (L1: grep every Daemon-written file for injected values).
