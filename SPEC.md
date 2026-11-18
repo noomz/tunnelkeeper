@@ -193,7 +193,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T2 | x | Spike: first CI job probes hosted `macos-26` root utun + PF_ROUTE + SCDynamicStore. Fail → L2 tier on 26 moves to local Tart VM, hosted runs L0 only | I.ci,I.os |
 | T3 | x | Spike: utun usable with openvpn2 `--route-noexec`/`--ifconfig-noexec` on macOS | V2,I.engine |
 | T4 | x | Spike: `SMAppService` daemon + mainApp from Rust (objc2 or Swift shim) in a Tauri bundle | I.os |
-| T5 | . | Spike: register `globalprotectcallback:` scheme from Tauri on macOS + Linux. Fail → built-in window only for GP | I.os |
+| T5 | x | Spike: register `globalprotectcallback:` scheme from Tauri on macOS + Linux. Fail → built-in window only for GP | I.os |
 | T6 | . | Spike (manual): FortiGate-VM eval licence allows IKEv1 Aggressive+XAuth dial-up. Fail → L3 tier = libreswan fake + KWI for IKEv1, Forti SSL auth-only | I.ci |
 | T7 | . | Decide + record `?` values: socket path, state/journal dir, log location, frame/queue bounds, prompt deadlines, backoff schedule, crate names, `status` CLI shape, snapshot/tunnel field names marked `?` | I.api,I.cli |
 | T8 | . | Platform trait (tun/utun, routes, DNS, interfaces) + in-memory fake | V11,I.os |
