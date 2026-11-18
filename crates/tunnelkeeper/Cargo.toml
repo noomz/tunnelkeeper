@@ -1,0 +1,17 @@
+[package]
+name = "tunnelkeeper"
+description = "Single binary: daemon run is the launchd/systemd entry; every other subcommand is a CLI Client of the Daemon API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tunnelkeeper"
+path = "src/main.rs"
+
+[dependencies]
+tunnelkeeper-api.workspace = true
+tunnelkeeper-daemon.workspace = true

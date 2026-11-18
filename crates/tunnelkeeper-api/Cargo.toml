@@ -1,0 +1,12 @@
+[package]
+name = "tunnelkeeper-api"
+description = "Daemon<->Client wire types and Rust client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+

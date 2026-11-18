@@ -1,0 +1,12 @@
+[package]
+name = "tunnelkeeper-platform"
+description = "OS layer (utun/tun, routes, DNS). The only crate allowed to use unsafe (V10)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
