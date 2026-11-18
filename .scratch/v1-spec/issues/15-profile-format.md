@@ -16,3 +16,13 @@ What is a Profile on disk, where does it live, and which foreign formats does v1
 - **API.** The Profile discovery messages that "Daemon ↔ Client API" reserved: list, validate, profiles-changed. Who validates (Daemon or Client), and what an import command looks like on the CLI.
 
 No GUI Profile editor in v1 (out of scope): Profiles are edited as files or through the CLI.
+
+## Working notes (grilling in progress, 2026-11-18)
+
+Round 1, accepted as recommended:
+1. One system-wide, Daemon-owned store (root-owned dir, one file per Profile); Clients change it only via the API; `tunnelkeeper profile edit` works visudo-style; root may hand-edit.
+2. TOML, file name = Profile name slug, `version = 1`, common top-level keys + one per-Protocol table.
+3. No raw Engine passthrough, no file references (CA inline PEM), unknown keys are errors.
+4. OpenVPN keeps an allowlisted `.ovpn` body; import refuses non-allowlisted directives; tls-auth/tls-crypt keys stay in the Profile.
+5. Clients parse foreign formats unprivileged; the Daemon validates every write; one shared crate.
+6. Imports: `.ovpn` (community + Access Server), FortiClient `vpn.plist`, FortiClient XML; GlobalProtect via `profile add`; no `.conf`.
