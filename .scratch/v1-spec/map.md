@@ -36,6 +36,7 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 
 - [Profile format and import](issues/15-profile-format.md): TOML files in one root-owned, system-wide store that only the Daemon writes (`profile edit` works like visudo). A Profile holds no secrets or username, no Engine passthrough and no file paths. IPsec proposals are exact. OpenVPN keeps an allowlisted `.ovpn` body. Clients import `.ovpn`, FortiClient `vpn.plist` and XML without privileges; GP is added by portal URL. The `profile_*` API messages are now defined ([ADR 0004](../../docs/adr/0004-daemon-owned-profile-store.md)).
 - [Verify macOS daemon registration and notarization](issues/16-verify-macos-daemon-registration.md): `SMAppService.daemon` from the GUI bundle runs the bundled `tunnelkeeper` as root after one System Settings approval. Same-path upgrades keep it approved. Moving the bundle silently breaks it (`status` still says `enabled`) and needs approval again, so the app lives at a fixed path and checks the Daemon via its socket. A plain root-installed LaunchDaemon (CLI-only) is enabled by default. Notarization + stapling pass. There is no Developer ID Installer certificate, so no `.pkg` yet.
+- [Packaging and distribution](issues/17-packaging-distribution.md): macOS ships one notarized `.dmg` (also via a Homebrew cask) with the CLI/Daemon inside `/Applications/Tunnelkeeper.app`; CLI on `PATH` by symlink only; Daemon health by socket; uninstall keeps Profiles and keychain items; updates via Homebrew only. Linux: `.deb` (amd64/arm64, built on Ubuntu 24.04) in a signed apt repo, AUR `-bin`; no auto group membership. Releases on GitHub with Sigstore attestations. Identifier prefix `space.noomz`, frozen.
 
 ## Not yet specified
 
@@ -47,4 +48,5 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 - Cisco AnyConnect, WireGuard, generic IKEv2 to non-Forti gateways (even if an Engine offers them free).
 - GUI profile editor (v1 edits Profiles via files/CLI).
 - Our own Rust IKEv1 Engine: a post-v1 hedge, triggered when upstream removes IKEv1 and backports to the frozen strongSwan become impractical (see "Build vs. wrap per protocol").
+- CLI-only macOS install, a `.pkg`, an in-app auto-updater, and RPM/Fedora packages (see "Packaging and distribution").
 - openfortivpn and openvpn3 as Engines ("Build vs. wrap per protocol" chose openconnect and openvpn2).
