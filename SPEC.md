@@ -199,7 +199,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T5 | x | Spike: register `globalprotectcallback:` scheme from Tauri on macOS + Linux. Fail → built-in window only for GP | I.os |
 | T6 | x | Spike (manual): FortiGate-VM eval licence allows IKEv1 Aggressive+XAuth dial-up. Fail → L3 tier = libreswan fake + KWI for IKEv1, Forti SSL auth-only | I.ci |
 | T7 | x | Decide + record `?` values: socket path, state/journal dir, log location, frame/queue bounds, prompt deadlines, backoff schedule, crate names, `status` CLI shape, snapshot/tunnel field names marked `?` | I.api,I.cli |
-| T8 | . | Platform trait (tun/utun, routes, DNS, interfaces) + in-memory fake | V11,I.os |
+| T8 | x | Platform trait (tun/utun, routes, DNS, interfaces) + in-memory fake | V11,I.os |
 | T9 | . | State journal: record every apply; revert all on start and on stop | V1,V2 |
 | T10 | . | `tunnelkeeper-api`: wire types, hello/snapshot, events with epoch/seq, typed errors, Rust client with resync | V26,V27,I.api |
 | T11 | . | Daemon socket listener: root 0660 group socket, peer creds, schema validation, frame + queue bounds, slow-Client drop | V24,V27,I.api |
