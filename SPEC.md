@@ -204,7 +204,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T9 | x | State journal: record every apply; revert all on start and on stop | V1,V2 |
 | T10 | x | `tunnelkeeper-api`: wire types, hello/snapshot, events with epoch/seq, typed errors, Rust client with resync | V26,V27,I.api |
 | T11 | x | Daemon socket listener: root 0660 group socket, peer creds, schema validation, frame + queue bounds, slow-Client drop | V24,V27,I.api |
-| T12 | . | Tunnel state machine + failure classification + backoff + admission (effective routes, CIDR/suffix overlap) | V3,V4,V18,V19,V31,V34 |
+| T12 | x | Tunnel state machine + failure classification + backoff + admission (effective routes, CIDR/suffix overlap) | V3,V4,V18,V19,V31,V34 |
 | T13 | . | Prompt broker: broadcast, first-answer-wins, deadlines, `requested_by`, `unsupported_input` | V25,V31,I.api |
 | T14 | . | Secret store in Daemon: locked zeroizing memory per Tunnel, wipe rules, redaction in logs/events | V5,V6,V7 |
 | T15 | . | `tunnelkeeper-profile`: TOML schema v1, validation, IPsec algorithm allowlist, `.ovpn` directive allowlist | V15,V16,I.profile |
