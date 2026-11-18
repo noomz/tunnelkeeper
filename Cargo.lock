@@ -3982,6 +3982,12 @@ dependencies = [
 [[package]]
 name = "tunnelkeeper-api"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "tunnelkeeper-daemon"

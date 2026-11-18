@@ -202,7 +202,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T7 | x | Decide + record `?` values: socket path, state/journal dir, log location, frame/queue bounds, prompt deadlines, backoff schedule, crate names, `status` CLI shape, snapshot/tunnel field names marked `?` | I.api,I.cli |
 | T8 | x | Platform trait (tun/utun, routes, DNS, interfaces) + in-memory fake | V11,I.os |
 | T9 | x | State journal: record every apply; revert all on start and on stop | V1,V2 |
-| T10 | . | `tunnelkeeper-api`: wire types, hello/snapshot, events with epoch/seq, typed errors, Rust client with resync | V26,V27,I.api |
+| T10 | x | `tunnelkeeper-api`: wire types, hello/snapshot, events with epoch/seq, typed errors, Rust client with resync | V26,V27,I.api |
 | T11 | . | Daemon socket listener: root 0660 group socket, peer creds, schema validation, frame + queue bounds, slow-Client drop | V24,V27,I.api |
 | T12 | . | Tunnel state machine + failure classification + backoff + admission (effective routes, CIDR/suffix overlap) | V3,V4,V18,V19,V31,V34 |
 | T13 | . | Prompt broker: broadcast, first-answer-wins, deadlines, `requested_by`, `unsupported_input` | V25,V31,I.api |
