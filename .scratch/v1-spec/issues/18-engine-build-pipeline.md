@@ -3,6 +3,7 @@
 Labels: wayfinder:grilling
 Type: grilling
 Status: open
+Assignee: noomz
 Blocked by: 17
 
 ## Question
