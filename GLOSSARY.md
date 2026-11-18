@@ -36,6 +36,18 @@ _Avoid_: backend, driver, plugin, dependency
 One live, Daemon-owned connection from a Profile to its Gateway, from connecting through to torn down.
 _Avoid_: session, connection, link
 
+**Full tunnel**:
+A Tunnel whose effective routes include the default route, so all traffic not claimed by a more specific route goes through it. At most one runs at a time.
+_Avoid_: full VPN, default-route VPN
+
+**Split Tunnel**:
+A Tunnel whose effective routes cover only specific networks; everything else keeps using the normal network.
+_Avoid_: partial tunnel
+
+**Effective routes**:
+The networks a Tunnel actually carries: the routes the Gateway pushed, replaced by the Profile's own list if it has one, minus the Profile's exclusions. Whether a Tunnel is full or split follows from them, never from a separate setting.
+_Avoid_: pushed routes (only the Gateway's part), split networks
+
 **Prompt**:
 A request from the Daemon for input that only the user can give (a password, OTP, XAuth answer or SAML login) before a Tunnel can proceed. Any Client may answer it, and the first answer wins.
 _Avoid_: dialog, challenge, popup
