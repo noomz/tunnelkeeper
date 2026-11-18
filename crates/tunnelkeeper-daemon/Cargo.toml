@@ -12,3 +12,7 @@ publish.workspace = true
 tunnelkeeper-api.workspace = true
 tunnelkeeper-platform.workspace = true
 tunnelkeeper-profile.workspace = true
+
+[dev-dependencies]
+tunnelkeeper-platform = { workspace = true, features = ["fake"] }
+tokio = { version = "1", features = ["macros", "rt"] }

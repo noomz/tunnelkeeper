@@ -1739,6 +1739,9 @@ name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "itoa"
@@ -3716,7 +3719,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3972,6 +3987,7 @@ version = "0.1.0"
 name = "tunnelkeeper-daemon"
 version = "0.1.0"
 dependencies = [
+ "tokio",
  "tunnelkeeper-api",
  "tunnelkeeper-platform",
  "tunnelkeeper-profile",
@@ -4001,9 +4017,13 @@ version = "0.1.0"
 name = "tunnelkeeper-platform"
 version = "0.1.0"
 dependencies = [
+ "ipnet",
  "objc2",
  "objc2-foundation",
  "objc2-service-management",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

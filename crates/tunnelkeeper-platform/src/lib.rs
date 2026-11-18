@@ -1,4 +1,18 @@
 //! OS layer (utun/tun, routes, DNS). The only crate allowed to use `unsafe` (V10).
+//!
+//! The Daemon reaches the OS only through [`Platform`] (V11); tests use the
+//! in-memory [`fake::FakePlatform`] behind the `fake` feature.
+
+mod model;
+mod platform;
+
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 
 #[cfg(target_os = "macos")]
 pub mod macos_service;
+
+pub use model::{
+    Address, Applied, DnsConfig, DnsScope, InterfaceInfo, PlatformError, Route, RouteVia, Uplink,
+};
+pub use platform::Platform;
