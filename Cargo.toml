@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/noomz/tunnelkeeper"
+publish = false
+
+[workspace.dependencies]
+tunnelkeeper-api = { path = "crates/tunnelkeeper-api" }
+tunnelkeeper-daemon = { path = "crates/tunnelkeeper-daemon" }
+tunnelkeeper-platform = { path = "crates/tunnelkeeper-platform" }
+tunnelkeeper-profile = { path = "crates/tunnelkeeper-profile" }

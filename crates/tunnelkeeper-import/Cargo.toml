@@ -1,0 +1,12 @@
+[package]
+name = "tunnelkeeper-import"
+description = "Foreign Profile format parsers (.ovpn, FortiClient plist/XML). Clients only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+

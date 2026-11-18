@@ -1,0 +1,12 @@
+[package]
+name = "tunnelkeeper-profile"
+description = "Profile TOML schema and validation, shared by the Daemon and Clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+

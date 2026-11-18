@@ -1,0 +1,14 @@
+[package]
+name = "tunnelkeeper-daemon"
+description = "Daemon logic and one Engine-adapter module per Engine. Never depends on tunnelkeeper-import or tunnelkeeper-keychain (V14, V35)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tunnelkeeper-api.workspace = true
+tunnelkeeper-platform.workspace = true
+tunnelkeeper-profile.workspace = true

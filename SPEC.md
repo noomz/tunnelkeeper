@@ -183,7 +183,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 
 | id | status | task | cites |
 |---|---|---|---|
-| T1 | . | Cargo workspace (crates per §C.lang) + `daemon_crate_graph` check; CI lint: fmt, clippy, `forbid(unsafe_code)` check, `cargo-deny` (licences + sources), `cargo-audit`; DCO check | V8,V9,V10,V14,V35,I.ci |
+| T1 | x | Cargo workspace (crates per §C.lang) + `daemon_crate_graph` check; CI lint: fmt, clippy, `forbid(unsafe_code)` check, `cargo-deny` (licences + sources), `cargo-audit`; DCO check | V8,V9,V10,V14,V35,I.ci |
 | T2 | . | Spike: first CI job probes hosted `macos-26` root utun + PF_ROUTE + SCDynamicStore. Fail → L2 tier on 26 moves to local Tart VM, hosted runs L0 only | I.ci,I.os |
 | T3 | . | Spike: utun usable with openvpn2 `--route-noexec`/`--ifconfig-noexec` on macOS | V2,I.engine |
 | T4 | . | Spike: `SMAppService` daemon + mainApp from Rust (objc2 or Swift shim) in a Tauri bundle | I.os |
