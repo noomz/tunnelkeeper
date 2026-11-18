@@ -257,6 +257,10 @@ try:
     # (5) internal restart keeps the utun and the Daemon's apply.
     mark = m.count()
     c.send_signal(signal.SIGUSR1)
+    # --management-hold re-arms on every restart: the Daemon paces reconnects.
+    _, held = m.wait(lambda l: l.startswith(">HOLD:"), 20, mark)
+    report("hold_on_restart", held is not None, f"after SIGUSR1: {held}", info=True)
+    m.send("hold release")
     _, st2 = m.wait(lambda l: l.startswith(">STATE:") and ",CONNECTED,SUCCESS," in l, 40, mark)
     exists, inet = has_inet(ifname)
     rif = route_iface(PUSHED_HOST)
