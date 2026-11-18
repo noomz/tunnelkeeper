@@ -40,6 +40,11 @@ ignore = [
     { id = "RUSTSEC-2025-0081", reason = "unic-char-property via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
     { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
     { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident via urlpattern 0.3 in tauri-utils; parses our own tauri.conf.json only" },
+    # zbus 5 sub-crates folded back into zbus upstream; Linux-only, via tauri-plugin-single-instance (D-Bus
+    # hand-off of deep-link URLs to the running GUI, T5). Drop when single-instance moves to the merged zbus.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
 ]
 
 [bans]
