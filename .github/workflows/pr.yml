@@ -73,6 +73,15 @@ jobs:
           cargo build --release --locked -p tunnelkeeper
           ci/binary_link_check.sh target/release/tunnelkeeper
 
+  # T2 spike: does hosted macos-26 give root utun + PF_ROUTE + SCDynamicStore?
+  # Pass -> L2 runs here. Fail -> L2 for macOS 26 moves to a local Tart VM (§C.test).
+  l2_probe:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: macos_root_probe
+        run: sudo ci/macos_root_probe.sh
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
