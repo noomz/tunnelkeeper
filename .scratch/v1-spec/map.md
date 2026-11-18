@@ -34,6 +34,8 @@ A v1 `SPEC.md` for tunnelkeeper, ready to hand to `build`: scope, architecture, 
 - [Check macOS keychain prompts for signed builds](issues/13-macos-keychain-acl.md): with Developer ID, items are written with an ACL that trusts both the CLI and the GUI. Reads are then silent across upgrades and moves (matching is by identifier + team). Ad-hoc builds prompt on every rebuild, so dev builds use a stable certificate. The data-protection keychain is out for a bare CLI (AMFI kills it without a provisioning profile).
 - [Routing, kill-switch and DNS-leak semantics](issues/14-routing-killswitch-dns.md): effective routes (pushed, replaced by Profile `routes`, minus `exclude`) decide full vs. split. No kill-switch; fail-open-but-clean stays. IPv6 is blackholed under an IPv4-only full tunnel. Full-tunnel DNS is primary by routing; split DNS uses match-domains only (none → no DNS + warning). IPsec routes outside the traffic selectors fail the Tunnel. Routes stay up while reconnecting. `autoconnect` is GUI-only.
 
+- [Profile format and import](issues/15-profile-format.md): TOML files in one root-owned, system-wide store that only the Daemon writes (`profile edit` works like visudo). A Profile holds no secrets or username, no Engine passthrough and no file paths. IPsec proposals are exact. OpenVPN keeps an allowlisted `.ovpn` body. Clients import `.ovpn`, FortiClient `vpn.plist` and XML without privileges; GP is added by portal URL. The `profile_*` API messages are now defined ([ADR 0004](../../docs/adr/0004-daemon-owned-profile-store.md)).
+
 ## Not yet specified
 
 ## Out of scope

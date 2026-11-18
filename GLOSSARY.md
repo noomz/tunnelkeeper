@@ -17,8 +17,12 @@ Any front end that talks to the Daemon through its API; v1 has the CLI and the G
 _Avoid_: frontend, UI
 
 **Profile**:
-A named, file-based description of how to reach one Gateway with one Protocol, excluding secrets.
+A named, file-based description of how to reach one Gateway with one Protocol. It is shared by every user of the Agent and holds nothing per-user: no secrets and no username.
 _Avoid_: config, connection, account
+
+**Import**:
+Turning a foreign config (an `.ovpn` file, a FortiClient export) into a Profile. Any secrets and the username in it move into the importing user's own keychain, never into the Profile.
+_Avoid_: convert, migrate
 
 **Gateway**:
 The remote VPN endpoint a Profile points at (e.g. a FortiGate, a GlobalProtect portal/gateway, an OpenVPN server).
