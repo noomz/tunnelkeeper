@@ -12,6 +12,7 @@ publish.workspace = true
 tunnelkeeper-api.workspace = true
 tunnelkeeper-platform.workspace = true
 tunnelkeeper-profile.workspace = true
+ipnet = "2.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
@@ -21,4 +22,4 @@ nix = { version = "0.30", default-features = false, features = ["user"] }
 [dev-dependencies]
 tunnelkeeper-platform = { workspace = true, features = ["fake"] }
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
