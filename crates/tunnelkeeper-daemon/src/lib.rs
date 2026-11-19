@@ -8,6 +8,7 @@ pub mod epoch;
 pub mod hub;
 pub mod interim;
 pub mod journal;
+pub mod prompts;
 pub mod run;
 pub mod server;
 pub mod tunnel;

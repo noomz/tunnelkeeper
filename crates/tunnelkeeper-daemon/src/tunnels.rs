@@ -2,6 +2,8 @@
 //! the state journal), the Engines and the event hub. Admission (V18) lives
 //! here because it needs every Tunnel: at `connect` when Profile `routes`
 //! fix the shape, and again when pushed config arrives at `configuring`.
+//! The prompt broker lives under the same lock (V25): an open prompt is
+//! closed (`prompt_closed` published) before its Tunnel's next event.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -9,15 +11,18 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::Instant;
 use tunnelkeeper_api::error::{ApiError, ErrorCode};
-use tunnelkeeper_api::wire::{EngineState, Event, TunnelId, TunnelInfo};
+use tunnelkeeper_api::wire::{
+    AnswerValues, EngineState, Event, PromptId, PromptKind, PromptOutcome, TunnelId, TunnelInfo,
+};
 use tunnelkeeper_platform::{
     Address, DnsConfig, DnsScope, Platform, PlatformError, Route, RouteVia,
 };
 
 use crate::admission::{self, Refusal, Shape};
-use crate::engine::{EngineEvent, Engines, Report};
+use crate::engine::{EngineEvent, Engines, FailureClass, PromptRequest, Report};
 use crate::hub::Hub;
 use crate::journal::{Entry, Journal, JournalError};
+use crate::prompts::{self, Broker};
 use crate::tunnel::{Action, ConnectSpec, Ctx, Input, Plan, Tunnel};
 
 type JitterFn = Box<dyn FnMut() -> f64 + Send>;
@@ -27,9 +32,15 @@ pub struct Tunnels<P: Platform, E: Engines> {
     engines: E,
     hub: Arc<Hub>,
     state: Mutex<State>,
-    /// Due retries: timers send here, [`Tunnels::run`] feeds them back in.
-    retry_tx: mpsc::UnboundedSender<(TunnelId, u64)>,
-    retry_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<(TunnelId, u64)>>>,
+    /// Due timers send here, [`Tunnels::run`] feeds them back in.
+    due_tx: mpsc::UnboundedSender<Due>,
+    due_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Due>>>,
+}
+
+enum Due {
+    Retry(TunnelId, u64),
+    /// Prompt deadline; ignored when the prompt already closed.
+    Prompt(PromptId),
 }
 
 struct State {
@@ -38,6 +49,7 @@ struct State {
     next: u64,
     network_up: bool,
     jitter: JitterFn,
+    broker: Broker,
 }
 
 struct Slot {
@@ -46,6 +58,8 @@ struct Slot {
     /// Journal entries of the applied plan, oldest first.
     entries: Vec<Entry>,
     plan: Option<Plan>,
+    /// `conn` whose `connect` made the Tunnel; on every prompt of it.
+    requested_by: Option<u64>,
 }
 
 impl<P: Platform, E: Engines> Tunnels<P, E> {
@@ -58,7 +72,8 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         jitter: impl FnMut() -> f64 + Send + 'static,
     ) -> Arc<Self> {
         let network_up = matches!(platform.uplink().await, Ok(Some(_)));
-        let (retry_tx, retry_rx) = mpsc::unbounded_channel();
+        let (due_tx, due_rx) = mpsc::unbounded_channel();
+        let broker = Broker::new(hub.epoch());
         Arc::new(Self {
             platform,
             engines,
@@ -69,17 +84,18 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 next: 0,
                 network_up,
                 jitter: Box::new(jitter),
+                broker,
             }),
-            retry_tx,
-            retry_rx: std::sync::Mutex::new(Some(retry_rx)),
+            due_tx,
+            due_rx: std::sync::Mutex::new(Some(due_rx)),
         })
     }
 
-    /// Reads Engine reports, due retries and network changes until `reports`
-    /// closes. Call once: retries only fire while it runs.
+    /// Reads Engine reports, due timers and network changes until `reports`
+    /// closes. Call once: retries and prompt deadlines only fire while it runs.
     pub async fn run(self: Arc<Self>, mut reports: mpsc::UnboundedReceiver<Report>) {
-        let mut retries = self
-            .retry_rx
+        let mut due = self
+            .due_rx
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
@@ -87,9 +103,12 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         let mut changes = self.platform.network_changes();
         loop {
             tokio::select! {
-                Some((id, generation)) = retries.recv() => {
-                    self.input(&id, Input::RetryDue { generation }).await;
-                }
+                Some(due) = due.recv() => match due {
+                    Due::Retry(id, generation) => {
+                        self.input(&id, Input::RetryDue { generation }).await;
+                    }
+                    Due::Prompt(id) => self.prompt_due(&id).await,
+                },
                 report = reports.recv() => match report {
                     Some(report) => self.report(report).await,
                     None => return,
@@ -101,12 +120,13 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
 
     pub async fn info(&self, id: &TunnelId) -> Option<TunnelInfo> {
         let st = self.state.lock().await;
-        st.slots.get(id).map(|slot| slot.tunnel.info())
+        info(&st, id)
     }
 
     /// `connect`: ≤1 Tunnel per Profile (a failed one is replaced), then
     /// admission when Profile `routes` fix the shape. Returns the new id.
-    pub async fn connect(&self, spec: ConnectSpec) -> Result<TunnelId, ApiError> {
+    /// `conn` is the Client asking; its prompts name it in `requested_by`.
+    pub async fn connect(&self, spec: ConnectSpec, conn: u64) -> Result<TunnelId, ApiError> {
         let mut guard = self.state.lock().await;
         let st = &mut *guard;
         let same = st
@@ -135,6 +155,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             tun: None,
             entries: Vec::new(),
             plan: None,
+            requested_by: Some(conn),
         };
         match tun {
             Ok((name, entry)) => {
@@ -159,13 +180,88 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         if !guard.slots.contains_key(id) {
             return Err(ApiError::new(ErrorCode::NoSuchTunnel));
         }
+        self.cancel_prompt(&mut guard, id);
         self.drive(&mut guard, id, Input::Disconnect).await;
         Ok(())
     }
 
-    /// A mid-life prompt passed its deadline unanswered (V31).
-    pub async fn prompt_expired(&self, id: &TunnelId) {
-        self.input(id, Input::PromptExpired).await;
+    /// `answer` from `conn`: the first valid answer wins, closes the prompt
+    /// for every Client and goes to the Engine; later ones get
+    /// `prompt_closed` (V25). An invalid one leaves the prompt open.
+    pub async fn answer(
+        &self,
+        conn: u64,
+        prompt: &PromptId,
+        values: AnswerValues,
+    ) -> Result<(), ApiError> {
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
+        st.broker.check(prompt, &values)?;
+        let open = st.broker.close(prompt).expect("checked open");
+        self.hub.publish(Event::PromptClosed {
+            id: prompt.clone(),
+            outcome: PromptOutcome::Answered,
+            by: Some(conn),
+        });
+        let tunnel = open.info.tunnel;
+        self.engines.answer(&tunnel, values).await;
+        self.drive(st, &tunnel, Input::Answered).await;
+        Ok(())
+    }
+
+    /// Deadline passed. A notice is dismissed and the Tunnel goes on; any
+    /// other prompt fails the Tunnel `auth_needed`, no retry (V31).
+    async fn prompt_due(&self, id: &PromptId) {
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
+        let Some(open) = st.broker.close(id) else {
+            return;
+        };
+        self.hub.publish(Event::PromptClosed {
+            id: id.clone(),
+            outcome: PromptOutcome::Timeout,
+            by: None,
+        });
+        let tunnel = open.info.tunnel;
+        if open.info.kind == PromptKind::Notice {
+            self.engines.answer(&tunnel, AnswerValues::default()).await;
+            self.drive(st, &tunnel, Input::Answered).await;
+        } else {
+            self.drive(st, &tunnel, Input::PromptExpired).await;
+        }
+    }
+
+    /// Opens a prompt for `id` (closing any earlier one), or fails the
+    /// Tunnel `unsupported_input` when no Client could answer it.
+    fn open_prompt(&self, st: &mut State, id: &TunnelId, req: PromptRequest) -> Input {
+        self.cancel_prompt(st, id);
+        if !prompts::representable(&req) {
+            tracing::warn!(tunnel = %id.0, kind = ?req.kind, "prompt no Client can answer");
+            return Input::Failed(FailureClass::UnsupportedInput);
+        }
+        let requested_by = st.slots.get(id).and_then(|slot| slot.requested_by);
+        let open = st.broker.open(id, req, requested_by, Instant::now());
+        let (prompt, after) = (open.info.id.clone(), open.deadline - Instant::now());
+        self.hub.publish(Event::Prompt(open.info.clone()));
+        let tx = self.due_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            let _ = tx.send(Due::Prompt(prompt));
+        });
+        Input::NeedsInput
+    }
+
+    /// Closes the Tunnel's open prompt, if any, as `cancelled`.
+    fn cancel_prompt(&self, st: &mut State, id: &TunnelId) {
+        let Some(prompt) = st.broker.of_tunnel(id).cloned() else {
+            return;
+        };
+        st.broker.close(&prompt);
+        self.hub.publish(Event::PromptClosed {
+            id: prompt,
+            outcome: PromptOutcome::Cancelled,
+            by: None,
+        });
     }
 
     pub async fn report(&self, report: Report) {
@@ -173,11 +269,16 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         let st = &mut *guard;
         match report {
             Report::Tunnel { id, event } => {
-                let Some(slot) = st.slots.get(&id) else {
+                if !st.slots.contains_key(&id) {
                     return;
-                };
+                }
+                // The Engine moved on: its open prompt no longer applies.
+                if !matches!(event, EngineEvent::Prompt(_)) {
+                    self.cancel_prompt(st, &id);
+                }
+                let slot = &st.slots[&id];
                 let input = match event {
-                    EngineEvent::NeedsInput => Input::NeedsInput,
+                    EngineEvent::Prompt(req) => self.open_prompt(st, &id, req),
                     EngineEvent::Reauth => Input::Reauth,
                     EngineEvent::Resumed => Input::Resumed,
                     EngineEvent::Failed(class) => Input::Failed(class),
@@ -202,6 +303,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                     tunnels: tunnels.clone(),
                 });
                 for id in &tunnels {
+                    self.cancel_prompt(st, id);
                     self.drive(st, id, Input::Crashed).await;
                 }
             }
@@ -247,8 +349,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
     async fn act(&self, st: &mut State, id: &TunnelId, action: Action) -> Option<Input> {
         match action {
             Action::Publish => {
-                let info = st.slots.get(id)?.tunnel.info();
-                self.hub.publish(Event::Tunnel(info));
+                self.hub.publish(Event::Tunnel(info(st, id)?));
             }
             Action::StartEngine => {
                 let slot = st.slots.get(id)?;
@@ -267,11 +368,11 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             }
             Action::Revert => self.revert(st, id, true).await,
             Action::ScheduleRetry { after, generation } => {
-                let tx = self.retry_tx.clone();
+                let tx = self.due_tx.clone();
                 let id = id.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(after).await;
-                    let _ = tx.send((id, generation));
+                    let _ = tx.send(Due::Retry(id, generation));
                 });
             }
             Action::Remove => {
@@ -384,6 +485,13 @@ fn dns_config(tun: &str, plan: &Plan) -> Option<DnsConfig> {
         servers: plan.dns_servers.clone(),
         scope,
     })
+}
+
+/// The Tunnel's `tunnel` event body; `prompt` comes from the broker.
+fn info(st: &State, id: &TunnelId) -> Option<TunnelInfo> {
+    let mut info = st.slots.get(id)?.tunnel.info();
+    info.prompt = st.broker.of_tunnel(id).cloned();
+    Some(info)
 }
 
 fn live_shapes<'a>(st: &'a State, except: Option<&'a TunnelId>) -> impl Iterator<Item = &'a Shape> {

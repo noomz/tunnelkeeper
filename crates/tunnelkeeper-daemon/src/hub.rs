@@ -6,15 +6,19 @@
 //! event from N + 1 on, with no gap and no repeat. A Client whose outbox is
 //! full is too far behind: the hub drops its outbox and aborts its writer,
 //! which closes the connection, and the Client re-attaches for a fresh snapshot.
+//!
+//! A prompt's `expires_in_s` is time left: the hub keeps each open prompt's
+//! deadline and recomputes it for every snapshot.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
+use tokio::time::{Duration, Instant};
 use tunnelkeeper_api::mirror::{Mirror, Step};
 use tunnelkeeper_api::wire::{
-    API_VERSION, DaemonMsg, Event, EventFrame, ProfileMeta, Reply, Snapshot,
+    API_VERSION, DaemonMsg, Event, EventFrame, ProfileMeta, PromptId, Reply, Snapshot,
 };
 
 pub type Outbox = mpsc::Sender<DaemonMsg>;
@@ -36,6 +40,8 @@ struct Inner {
     view: Mirror,
     conns: BTreeMap<u64, Sub>,
     next_conn: u64,
+    /// Deadline of each open prompt.
+    deadlines: BTreeMap<PromptId, Instant>,
 }
 
 impl Hub {
@@ -56,6 +62,7 @@ impl Hub {
                 view: Mirror::new(empty),
                 conns: BTreeMap::new(),
                 next_conn: 1,
+                deadlines: BTreeMap::new(),
             }),
         }
     }
@@ -74,6 +81,16 @@ impl Hub {
     /// for every attached Client. Returns its `seq`.
     pub fn publish(&self, event: Event) -> u64 {
         let mut inner = self.lock();
+        match &event {
+            Event::Prompt(p) => {
+                let ttl = Duration::from_secs(p.expires_in_s.into());
+                inner.deadlines.insert(p.id.clone(), Instant::now() + ttl);
+            }
+            Event::PromptClosed { id, .. } => {
+                inner.deadlines.remove(id);
+            }
+            _ => {}
+        }
         let frame = EventFrame {
             seq: inner.view.seq() + 1,
             event,
@@ -109,7 +126,17 @@ impl Hub {
             conn,
             uid,
             tunnels: view.tunnels().cloned().collect(),
-            prompts: view.prompts().cloned().collect(),
+            prompts: view
+                .prompts()
+                .map(|p| {
+                    let mut p = p.clone();
+                    if let Some(deadline) = inner.deadlines.get(&p.id) {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        p.expires_in_s = left.as_secs_f64().ceil() as u32;
+                    }
+                    p
+                })
+                .collect(),
             profiles: view.profiles().to_vec(),
         };
         outbox.try_send(DaemonMsg::Snapshot(snapshot)).ok()?;

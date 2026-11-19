@@ -6,7 +6,8 @@
 //!   first `up` too: same backoff, same budget.
 //! - `up` only after the driver reports routes + DNS applied (V19).
 //! - Entering `reconnecting` never reverts; `failed` and `disconnect` do (V23).
-//! - A prompt past its deadline fails `auth_needed`, no retry (V31).
+//! - A prompt past its deadline fails `auth_needed`, no retry (V31); an
+//!   answered one returns to the state it interrupted.
 //! - An Engine crash fails `engine_crashed` and reverts at once (V34).
 
 use std::net::IpAddr;
@@ -68,7 +69,10 @@ impl Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
+    /// The broker opened a prompt.
     NeedsInput,
+    /// The open prompt was answered (or a notice dismissed).
+    Answered,
     /// Pushed config passed admission.
     Configured(Plan),
     /// Pushed config refused by admission.
@@ -133,6 +137,8 @@ pub struct Tunnel {
     /// Bumped whenever a scheduled retry stops counting.
     generation: u64,
     retry_in_s: Option<u32>,
+    /// State to return to once the open prompt is answered.
+    resume: TunnelState,
 }
 
 impl Tunnel {
@@ -149,6 +155,7 @@ impl Tunnel {
             backoff: Backoff::default(),
             generation: 0,
             retry_in_s: None,
+            resume: TunnelState::Connecting,
         }
     }
 
@@ -196,7 +203,14 @@ impl Tunnel {
             };
         }
         match input {
-            Input::NeedsInput => self.goto(S::NeedsInput),
+            Input::NeedsInput => {
+                if self.state != S::NeedsInput {
+                    self.resume = self.state;
+                }
+                self.goto(S::NeedsInput)
+            }
+            Input::Answered if self.state == S::NeedsInput => self.goto(self.resume),
+            Input::Answered => Vec::new(),
             Input::Configured(plan) => {
                 self.gateway.clone_from(&plan.gateway);
                 self.shape = Some(plan.shape.clone());
