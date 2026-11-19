@@ -2,183 +2,34 @@
 //! L0 on the in-memory Platform fake and a scripted fake Engine (V11).
 //! Tests named per §V: V3 `no_retry_after_auth_failure`, V4
 //! `reconnect_only_on_transport_failure`, V18 `admission_rules`, V19
-//! `up_after_apply`, V23 `reconnect_holds_routes` (L0 half), V31
-//! `unanswered_prompt_fails`, V34 `engine_crash_cleanup` (L0 half).
+//! `up_after_apply`, V23 `reconnect_holds_routes` (L0 half), V34
+//! `engine_crash_cleanup` (L0 half). V31 lives in `prompts.rs`.
 #![forbid(unsafe_code)]
 
-use std::sync::{Arc, Mutex};
+mod common;
+
+use common::*;
+
 use std::time::Duration;
 
-use tempfile::TempDir;
-use tokio::sync::mpsc;
 use tunnelkeeper_api::error::ErrorCode;
-use tunnelkeeper_api::wire::{
-    DaemonMsg, Engine, EngineState, Event, FailReason, TunnelId, TunnelInfo, TunnelState,
-};
+use tunnelkeeper_api::wire::{Engine, EngineState, Event, FailReason, TunnelState};
 use tunnelkeeper_daemon::backoff::{BUDGET, Backoff};
-use tunnelkeeper_daemon::engine::{EngineEvent, Engines, FailureClass, Pushed, Report};
-use tunnelkeeper_daemon::hub::Hub;
-use tunnelkeeper_daemon::journal::Journal;
+use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Report};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
-use tunnelkeeper_daemon::tunnels::Tunnels;
-use tunnelkeeper_platform::fake::{FakePlatform, Op, default_uplink};
-use tunnelkeeper_platform::{DnsScope, RouteVia};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
-    Start,
-    Stop,
-}
-
-/// Records what the driver asked of the Engine; the test plays the Engine
-/// by sending [`Report`]s.
-#[derive(Clone, Default)]
-struct FakeEngines(Arc<Mutex<Vec<(Call, TunnelId)>>>);
-
-impl FakeEngines {
-    fn starts(&self, id: &TunnelId) -> usize {
-        let calls = self.0.lock().expect("lock");
-        calls
-            .iter()
-            .filter(|(c, i)| *c == Call::Start && i == id)
-            .count()
-    }
-
-    fn last(&self, id: &TunnelId) -> Option<Call> {
-        let calls = self.0.lock().expect("lock");
-        calls.iter().rev().find(|(_, i)| i == id).map(|(c, _)| *c)
-    }
-}
-
-impl Engines for FakeEngines {
-    async fn start(&self, id: &TunnelId, _spec: &ConnectSpec, _tun: &str) {
-        self.0.lock().expect("lock").push((Call::Start, id.clone()));
-    }
-
-    async fn stop(&self, id: &TunnelId) {
-        self.0.lock().expect("lock").push((Call::Stop, id.clone()));
-    }
-}
-
-struct H {
-    os: FakePlatform,
-    engines: FakeEngines,
-    tunnels: Arc<Tunnels<FakePlatform, FakeEngines>>,
-    reports: mpsc::UnboundedSender<Report>,
-    events: mpsc::Receiver<DaemonMsg>,
-    _dir: TempDir,
-}
-
-impl H {
-    async fn new() -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let os = FakePlatform::new();
-        let (journal, _) = Journal::open(&dir.path().join("journal"), &os)
-            .await
-            .expect("journal");
-        let hub = Arc::new(Hub::new(7));
-        let (tx, events) = mpsc::channel(4096);
-        let writer = tokio::spawn(async {}).abort_handle();
-        hub.attach(0, tx, writer).expect("attach");
-        let engines = FakeEngines::default();
-        let tunnels = Tunnels::new(os.clone(), engines.clone(), hub, journal, || 0.0).await;
-        let (reports, rx) = mpsc::unbounded_channel();
-        tokio::spawn(tunnels.clone().run(rx));
-        Self {
-            os,
-            engines,
-            tunnels,
-            reports,
-            events,
-            _dir: dir,
-        }
-    }
-
-    async fn connect(&self, spec: ConnectSpec) -> TunnelId {
-        self.tunnels.connect(spec).await.expect("connect")
-    }
-
-    async fn event(&self, id: &TunnelId, event: EngineEvent) {
-        self.tunnels
-            .report(Report::Tunnel {
-                id: id.clone(),
-                event,
-            })
-            .await;
-    }
-
-    /// Connect and bring up with `pushed`.
-    async fn up(&self, spec: ConnectSpec, pushed: Pushed) -> TunnelId {
-        let id = self.connect(spec).await;
-        self.event(&id, EngineEvent::Configured(pushed)).await;
-        assert_eq!(self.info(&id).await.state, TunnelState::Up);
-        id
-    }
-
-    async fn info(&self, id: &TunnelId) -> TunnelInfo {
-        self.tunnels.info(id).await.expect("tunnel listed")
-    }
-
-    /// Every event published so far (snapshot skipped).
-    fn drain(&mut self) -> Vec<Event> {
-        let mut out = Vec::new();
-        while let Ok(msg) = self.events.try_recv() {
-            if let DaemonMsg::Event(frame) = msg {
-                out.push(frame.event);
-            }
-        }
-        out
-    }
-
-    fn routes_into(&self, tun_routes: &str) -> bool {
-        let net = tun_routes.parse().expect("net");
-        self.os.state().routes.iter().any(|r| {
-            r.dest == net
-                && matches!(&r.via, RouteVia::Interface { iface } if iface.starts_with("tun"))
-        })
-    }
-}
-
-/// Let the run loop and timers catch up (paused clock auto-advances).
-async fn wait(secs: f64) {
-    tokio::time::sleep(Duration::from_secs_f64(secs)).await;
-}
-
-fn nets(list: &[&str]) -> Vec<ipnet::IpNet> {
-    list.iter().map(|s| s.parse().expect("net")).collect()
-}
-
-fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> ConnectSpec {
-    ConnectSpec {
-        profile: profile.into(),
-        engine: Engine::Openvpn2,
-        routes: routes.map(nets),
-        exclude: Vec::new(),
-        dns_servers: None,
-        dns_domains: domains.iter().map(|d| (*d).into()).collect(),
-    }
-}
-
-fn pushed(routes: &[&str], domains: &[&str]) -> Pushed {
-    Pushed {
-        gateway: Some("vpn.example.net".into()),
-        addresses: nets(&["10.255.0.2/24"]),
-        routes: nets(routes),
-        dns_servers: vec!["10.255.0.1".parse().expect("ip")],
-        dns_domains: domains.iter().map(|d| (*d).into()).collect(),
-    }
-}
-
-fn code(e: tunnelkeeper_api::ApiError) -> ErrorCode {
-    e.code
-}
+use tunnelkeeper_platform::DnsScope;
+use tunnelkeeper_platform::fake::{Op, default_uplink};
 
 #[tokio::test(start_paused = true)]
 async fn admission_rules() {
     // ≤1 Tunnel per Profile.
     let h = H::new().await;
     h.connect(spec("a", None, &[])).await;
-    let e = h.tunnels.connect(spec("a", None, &[])).await.unwrap_err();
+    let e = h
+        .tunnels
+        .connect(spec("a", None, &[]), h.conn)
+        .await
+        .unwrap_err();
     assert_eq!(code(e), ErrorCode::ProfileBusy);
 
     // ≤1 Full tunnel, known at connect from Profile routes.
@@ -186,7 +37,7 @@ async fn admission_rules() {
     h.connect(spec("full1", Some(&["0.0.0.0/0"]), &[])).await;
     let e = h
         .tunnels
-        .connect(spec("full2", Some(&["0.0.0.0/0"]), &[]))
+        .connect(spec("full2", Some(&["0.0.0.0/0"]), &[]), h.conn)
         .await
         .unwrap_err();
     assert_eq!(code(e), ErrorCode::FullTunnelActive);
@@ -197,7 +48,7 @@ async fn admission_rules() {
         h.connect(spec("x", Some(&[first]), &[])).await;
         let e = h
             .tunnels
-            .connect(spec("y", Some(&[second]), &[]))
+            .connect(spec("y", Some(&[second]), &[]), h.conn)
             .await
             .unwrap_err();
         assert_eq!(code(e), ErrorCode::RouteOverlap, "{first} then {second}");
@@ -212,7 +63,7 @@ async fn admission_rules() {
         h.connect(spec("x", Some(&["10.1.0.0/16"]), &[first])).await;
         let e = h
             .tunnels
-            .connect(spec("y", Some(&["10.2.0.0/16"]), &[second]))
+            .connect(spec("y", Some(&["10.2.0.0/16"]), &[second]), h.conn)
             .await
             .unwrap_err();
         assert_eq!(code(e), ErrorCode::RouteOverlap, "{first} then {second}");
@@ -243,7 +94,7 @@ async fn admission_rules() {
         .await;
     let e = h
         .tunnels
-        .connect(spec("split", Some(&["10.2.0.0/16"]), &[]))
+        .connect(spec("split", Some(&["10.2.0.0/16"]), &[]), h.conn)
         .await
         .unwrap_err();
     assert_eq!(code(e), ErrorCode::RouteOverlap);
@@ -284,7 +135,7 @@ async fn admission_rules() {
     h.connect(spec("x", Some(&["10.1.0.0/16"]), &[])).await;
     let mut w = spec("w", Some(&["10.0.0.0/8"]), &[]);
     w.exclude = nets(&["10.1.0.0/24"]);
-    let e = h.tunnels.connect(w).await.unwrap_err();
+    let e = h.tunnels.connect(w, h.conn).await.unwrap_err();
     assert_eq!(
         code(e),
         ErrorCode::RouteOverlap,
@@ -489,35 +340,6 @@ async fn reconnect_holds_routes() {
     assert!(matches!(events.last(), Some(Event::TunnelRemoved { id: r, .. }) if *r == id));
     wait(10.0).await;
     assert_eq!(h.engines.starts(&id), starts, "no retry after disconnect");
-}
-
-#[tokio::test(start_paused = true)]
-async fn unanswered_prompt_fails() {
-    let h = H::new().await;
-    let id = h
-        .up(spec("a", None, &[]), pushed(&["10.0.0.0/8"], &[]))
-        .await;
-    h.event(&id, EngineEvent::Reauth).await;
-    h.event(&id, EngineEvent::NeedsInput).await;
-    assert_eq!(h.info(&id).await.state, TunnelState::NeedsInput);
-    h.tunnels.prompt_expired(&id).await;
-    let info = h.info(&id).await;
-    assert_eq!(info.state, TunnelState::Failed);
-    assert_eq!(info.reason, Some(FailReason::AuthNeeded));
-    assert!(h.os.is_clean());
-    wait(3600.0).await;
-    assert_eq!(h.engines.starts(&id), 1, "no retry");
-
-    // Answered re-auth resumes up with routes kept.
-    let h = H::new().await;
-    let id = h
-        .up(spec("a", None, &[]), pushed(&["10.0.0.0/8"], &[]))
-        .await;
-    h.event(&id, EngineEvent::Reauth).await;
-    assert_eq!(h.info(&id).await.state, TunnelState::Reauth);
-    h.event(&id, EngineEvent::Resumed).await;
-    assert_eq!(h.info(&id).await.state, TunnelState::Up);
-    assert!(h.routes_into("10.0.0.0/8"));
 }
 
 #[tokio::test(start_paused = true)]

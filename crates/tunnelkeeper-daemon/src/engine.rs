@@ -6,7 +6,7 @@ use std::future::Future;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
-use tunnelkeeper_api::wire::{Engine, TunnelId};
+use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
 
 use crate::tunnel::ConnectSpec;
 
@@ -36,10 +36,20 @@ pub struct Pushed {
     pub dns_domains: Vec<String>,
 }
 
+/// What an Engine asks a person for. The broker mints the prompt (§C.api).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptRequest {
+    pub kind: PromptKind,
+    pub fields: Vec<PromptField>,
+    /// SAML only.
+    pub login_url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineEvent {
-    /// Waiting on a prompt (the broker, T13, raises it).
-    NeedsInput,
+    /// Needs input; replaces any prompt still open for the Tunnel. An
+    /// XAuth round is one prompt.
+    Prompt(PromptRequest),
     /// Tunnel negotiated; the Daemon checks and applies `Pushed`.
     Configured(Pushed),
     /// Up Tunnel re-authenticating.
@@ -76,4 +86,8 @@ pub trait Engines: Send + Sync + 'static {
 
     /// Stop the session for `id`. A no-op when none runs.
     fn stop(&self, id: &TunnelId) -> impl Future<Output = ()> + Send;
+
+    /// The answer to the Tunnel's open prompt, by move: the Daemon keeps
+    /// no copy (V31). A `notice` gets empty values, also when it times out.
+    fn answer(&self, id: &TunnelId, values: AnswerValues) -> impl Future<Output = ()> + Send;
 }
