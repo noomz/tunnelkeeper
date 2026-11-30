@@ -213,7 +213,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T15 | x | `tunnelkeeper-profile`: TOML schema v1, validation, IPsec algorithm allowlist, `.ovpn` directive allowlist | V15,V16,I.profile |
 | T16 | x | Daemon Profile store: root dir, watch + reload, `profile_*` API, rev/`base_rev`, `profiles_changed`, `profile_outdated`, `profile_busy` on delete | V17,I.api,I.profile |
 | T17 | x | `tunnelkeeper-import` (Clients only): `.ovpn`, FortiClient `vpn.plist`, FortiClient XML; keychain offers for key/cert/username | V14,V15,I.import |
-| T18 | ~ | macOS platform impl: utun socket, PF_ROUTE, SCDynamicStore (`OverridePrimary`, `SupplementalMatchDomains`), Gateway host pin + move on network change | V2,V10,I.os |
+| T18 | x | macOS platform impl: utun socket, PF_ROUTE, SCDynamicStore (`OverridePrimary`, `SupplementalMatchDomains`), Gateway host pin + move on network change | V2,V10,I.os |
 | T19 | . | Linux platform impl: tun, netlink routes, resolved D-Bus per link (`~.`, match-domains), resolvconf/resolv.conf fallback, NM unmanaged | V2,I.os |
 | T20 | . | Routing/DNS semantics: effective routes, full vs split, IPv6 blackhole, `dns_unused`, hold during reconnect | V19,V21,V22,V23 |
 | T21 | . | `engines/`: `engines.lock`, `build.sh` + patches for strongSwan, openvpn2, openconnect, OpenSSL + static deps; `engines` workflow, hashed bundle, no-`.so` check, licence fragment | V13,I.ci |

@@ -150,7 +150,7 @@ pub(crate) fn add(route: &Route) -> Result<()> {
     }
     let parts = halves(route.dest);
     for (i, dest) in parts.iter().enumerate() {
-        if let Err(e) = add_one(*dest, hop) {
+        if let Err(e) = add_one(*dest, hop, route.iface()) {
             for done in parts[..i].iter().rev() {
                 let _ = remove_one(*done, hop);
             }
@@ -178,7 +178,7 @@ fn is_host(dest: IpNet) -> bool {
     dest.prefix_len() == dest.max_prefix_len()
 }
 
-fn add_one(dest: IpNet, hop: Hop) -> Result<()> {
+fn add_one(dest: IpNet, hop: Hop, iface: &str) -> Result<()> {
     match send_add(dest, hop) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
@@ -196,6 +196,16 @@ fn add_one(dest: IpNet, hop: Hop) -> Result<()> {
                 Some(libc::EEXIST) => PlatformError::AlreadyExists(format!("route {dest}")),
                 _ => os(&format!("add route {dest}"), &e),
             })
+        }
+        // XNU refuses an inet6 route into an interface without IPv6 (B8):
+        // a link-local attaches IPv6; it dies with the utun.
+        Err(e)
+            if e.raw_os_error() == Some(libc::ENETUNREACH)
+                && dest.addr().is_ipv6()
+                && matches!(hop, Hop::Link(_)) =>
+        {
+            super::addr::attach_ipv6(iface)?;
+            send_add(dest, hop).map_err(|e| os(&format!("add route {dest}"), &e))
         }
         Err(e) => Err(os(&format!("add route {dest}"), &e)),
     }
