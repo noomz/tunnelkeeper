@@ -197,6 +197,36 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         Ok(id)
     }
 
+    /// A live Tunnel holds Profile `name`: deleting it is `profile_busy`.
+    pub async fn has_live(&self, name: &str) -> bool {
+        let st = self.state.lock().await;
+        st.slots
+            .values()
+            .any(|slot| slot.tunnel.spec.profile == name && slot.tunnel.is_live())
+    }
+
+    /// Profile `name` now has `rev` (`None`: gone). Tunnels that connected
+    /// with another rev are `profile_outdated`; each that flips gets a
+    /// `tunnel` event.
+    pub async fn profile_changed(&self, name: &str, rev: Option<&str>) {
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
+        let mut flipped = Vec::new();
+        for slot in st.slots.values_mut() {
+            let tunnel = &mut slot.tunnel;
+            if tunnel.spec.profile == name
+                && tunnel.set_outdated(rev != Some(tunnel.spec.rev.as_str()))
+            {
+                flipped.push(tunnel.id.clone());
+            }
+        }
+        for id in flipped {
+            if let Some(info) = info(st, &id) {
+                self.hub.publish(Event::Tunnel(info));
+            }
+        }
+    }
+
     /// `disconnect`: also cancels a connecting Tunnel; removes a failed one.
     pub async fn disconnect(&self, id: &TunnelId) -> Result<(), ApiError> {
         let mut guard = self.state.lock().await;

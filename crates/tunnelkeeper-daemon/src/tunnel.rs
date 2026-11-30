@@ -26,6 +26,9 @@ use crate::engine::{FailureClass, Pushed};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectSpec {
     pub profile: String,
+    /// The Profile's `rev` at connect; a later edit marks the Tunnel
+    /// `profile_outdated`.
+    pub rev: String,
     pub engine: Engine,
     /// Profile `routes`: replace pushed routes when set.
     pub routes: Option<Vec<IpNet>>,
@@ -142,6 +145,8 @@ pub struct Tunnel {
     retry_in_s: Option<u32>,
     /// State to return to once the open prompt is answered.
     resume: TunnelState,
+    /// The Profile changed or went away since connect.
+    outdated: bool,
 }
 
 impl Tunnel {
@@ -159,6 +164,7 @@ impl Tunnel {
             generation: 0,
             retry_in_s: None,
             resume: TunnelState::Connecting,
+            outdated: false,
         }
     }
 
@@ -186,6 +192,11 @@ impl Tunnel {
         matches!(state, TunnelState::Reconnecting | TunnelState::Reauth)
     }
 
+    /// Sets `profile_outdated`. `true` = it changed.
+    pub fn set_outdated(&mut self, outdated: bool) -> bool {
+        std::mem::replace(&mut self.outdated, outdated) != outdated
+    }
+
     /// Shape for admission, once known.
     pub fn shape(&self) -> Option<&Shape> {
         self.shape.as_ref()
@@ -203,7 +214,7 @@ impl Tunnel {
             reason: self.reason,
             attempt: (self.state == TunnelState::Reconnecting && attempt > 0).then_some(attempt),
             retry_in_s: self.retry_in_s,
-            profile_outdated: false,
+            profile_outdated: self.outdated,
             warnings: Vec::new(),
         }
     }
@@ -342,6 +353,7 @@ mod tests {
             TunnelId::new(1, 1),
             ConnectSpec {
                 profile: "a".into(),
+                rev: "r1".into(),
                 engine: Engine::Openvpn2,
                 routes: None,
                 exclude: Vec::new(),

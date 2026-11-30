@@ -13,6 +13,8 @@ tunnelkeeper-api.workspace = true
 tunnelkeeper-platform.workspace = true
 tunnelkeeper-profile.workspace = true
 ipnet = "2.12"
+notify = "8.2"
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"

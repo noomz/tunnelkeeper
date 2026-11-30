@@ -192,6 +192,7 @@ pub fn nets(list: &[&str]) -> Vec<ipnet::IpNet> {
 pub fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> ConnectSpec {
     ConnectSpec {
         profile: profile.into(),
+        rev: "r1".into(),
         engine: Engine::Openvpn2,
         routes: routes.map(nets),
         exclude: Vec::new(),

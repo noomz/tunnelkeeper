@@ -80,35 +80,21 @@ impl Hub {
     /// Gives `event` the next `seq`, folds it into the view and queues it
     /// for every attached Client. Returns its `seq`.
     pub fn publish(&self, event: Event) -> u64 {
-        let mut inner = self.lock();
-        match &event {
-            Event::Prompt(p) => {
-                let ttl = Duration::from_secs(p.expires_in_s.into());
-                inner.deadlines.insert(p.id.clone(), Instant::now() + ttl);
-            }
-            Event::PromptClosed { id, .. } => {
-                inner.deadlines.remove(id);
-            }
-            _ => {}
-        }
-        let frame = EventFrame {
-            seq: inner.view.seq() + 1,
-            event,
-        };
-        let step = inner.view.apply(&frame);
-        debug_assert_eq!(step, Step::Applied);
-        let seq = frame.seq;
-        let msg = DaemonMsg::Event(frame);
-        inner
-            .conns
-            .retain(|&conn, sub| sub.keep(conn, sub.outbox.try_send(msg.clone())));
-        seq
+        self.lock().publish(event)
     }
 
-    /// Replaces Profile metadata for later snapshots. Pair it with a
-    /// `profiles_changed` event.
+    /// Replaces Profile metadata for later snapshots, without an event:
+    /// for the load before the first Client attaches.
     pub fn set_profiles(&self, profiles: Vec<ProfileMeta>) {
         self.lock().view.set_profiles(profiles);
+    }
+
+    /// Replaces Profile metadata and publishes `profiles_changed {names}`
+    /// under one lock, so no snapshot sees one without the other.
+    pub fn profiles_changed(&self, profiles: Vec<ProfileMeta>, names: Vec<String>) -> u64 {
+        let mut inner = self.lock();
+        inner.view.set_profiles(profiles);
+        inner.publish(Event::ProfilesChanged { names })
     }
 
     /// Snapshot + subscribe, atomically. Queues the snapshot as the first
@@ -164,6 +150,32 @@ impl Hub {
     /// Attached Clients.
     pub fn connections(&self) -> usize {
         self.lock().conns.len()
+    }
+}
+
+impl Inner {
+    fn publish(&mut self, event: Event) -> u64 {
+        match &event {
+            Event::Prompt(p) => {
+                let ttl = Duration::from_secs(p.expires_in_s.into());
+                self.deadlines.insert(p.id.clone(), Instant::now() + ttl);
+            }
+            Event::PromptClosed { id, .. } => {
+                self.deadlines.remove(id);
+            }
+            _ => {}
+        }
+        let frame = EventFrame {
+            seq: self.view.seq() + 1,
+            event,
+        };
+        let step = self.view.apply(&frame);
+        debug_assert_eq!(step, Step::Applied);
+        let seq = frame.seq;
+        let msg = DaemonMsg::Event(frame);
+        self.conns
+            .retain(|&conn, sub| sub.keep(conn, sub.outbox.try_send(msg.clone())));
+        seq
     }
 }
 

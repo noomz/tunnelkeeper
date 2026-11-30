@@ -211,7 +211,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T13 | x | Prompt broker: broadcast, first-answer-wins, deadlines, `requested_by`, `unsupported_input` | V25,V31,I.api |
 | T14 | x | Secret store in Daemon: locked zeroizing memory per Tunnel, wipe rules, redaction in logs/events | V5,V6,V7 |
 | T15 | x | `tunnelkeeper-profile`: TOML schema v1, validation, IPsec algorithm allowlist, `.ovpn` directive allowlist | V15,V16,I.profile |
-| T16 | . | Daemon Profile store: root dir, watch + reload, `profile_*` API, rev/`base_rev`, `profiles_changed`, `profile_outdated`, `profile_busy` on delete | V17,I.api,I.profile |
+| T16 | x | Daemon Profile store: root dir, watch + reload, `profile_*` API, rev/`base_rev`, `profiles_changed`, `profile_outdated`, `profile_busy` on delete | V17,I.api,I.profile |
 | T17 | . | `tunnelkeeper-import` (Clients only): `.ovpn`, FortiClient `vpn.plist`, FortiClient XML; keychain offers for key/cert/username | V14,V15,I.import |
 | T18 | . | macOS platform impl: utun socket, PF_ROUTE, SCDynamicStore (`OverridePrimary`, `SupplementalMatchDomains`), Gateway host pin + move on network change | V2,V10,I.os |
 | T19 | . | Linux platform impl: tun, netlink routes, resolved D-Bus per link (`~.`, match-domains), resolvconf/resolv.conf fallback, NM unmanaged | V2,I.os |
