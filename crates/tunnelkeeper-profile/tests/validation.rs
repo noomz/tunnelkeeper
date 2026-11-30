@@ -143,6 +143,14 @@ fn profile_validation_rejects() {
     assert_eq!(e.len(), 1, "{e:#?}");
 
     // openvpn splits long lines: the tail would be a fresh, unchecked line.
+    // Access Server comments name the user (V15: no username).
+    let e = errs(&openvpn_toml(
+        "remote h\n# OVPN_ACCESS_SERVER_USERNAME=alice\n# OVPN_ACCESS_SERVER_PROFILE=alice@vpn.example.com\n# OVPN_ACCESS_SERVER_AUTOLOGIN=1",
+    ));
+    has(&e, &at(2), "names a user");
+    has(&e, &at(3), "names a user");
+    assert_eq!(e.len(), 2, "{e:#?}");
+
     let long = format!("remote h\nsetenv X {}up", "a".repeat(250));
     let e = errs(&openvpn_toml(&long));
     has(&e, &at(2), "longer than 255 bytes");
