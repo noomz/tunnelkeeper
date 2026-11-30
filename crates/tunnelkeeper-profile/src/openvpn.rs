@@ -25,9 +25,6 @@ const U32: i64 = u32::MAX as i64;
 /// openvpn reads config lines into a 256-byte buffer and splits longer
 /// ones; the tail would be parsed as a new line we never checked.
 const MAX_LINE: usize = 255;
-/// Access Server writes the user into comments; a Profile holds no
-/// username (V15).
-const USER_MARKERS: &[&str] = &["OVPN_ACCESS_SERVER_USERNAME", "OVPN_ACCESS_SERVER_PROFILE"];
 
 pub(crate) fn read(t: &Table, errs: &mut Errors) -> Option<Openvpn> {
     let mut f = Fields::new(PATH, t);
@@ -41,115 +38,174 @@ pub(crate) fn read(t: &Table, errs: &mut Errors) -> Option<Openvpn> {
     })
 }
 
-struct Block {
-    name: String,
-    line: usize,
-    allowed: bool,
-    body: String,
+/// One item of a `.ovpn` body, read exactly as openvpn reads it. The
+/// validator and the importer both walk these, so they never disagree on
+/// what a line is (B4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// An empty line or a `#`/`;` comment.
+    Comment,
+    /// A line naming an Access Server user marker (V15).
+    UserMarker(&'static str),
+    /// A directive, `--` prefix removed, quotes resolved.
+    Directive { name: String, args: Vec<String> },
+    /// An inline block from its open line to `close` (None: never closed).
+    /// `body` holds the trimmed lines between, each ending in `\n`.
+    Block {
+        name: String,
+        body: String,
+        close: Option<usize>,
+    },
+    /// A line openvpn would read differently from us, or not at all.
+    Bad(String),
+}
+
+/// An [`Item`] with its 1-based line number and trimmed line text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry<'a> {
+    pub line: usize,
+    pub text: &'a str,
+    pub item: Item,
+}
+
+/// Access Server writes the user into comments; a Profile holds no
+/// username (V15).
+pub const USER_MARKERS: &[&str] = &["OVPN_ACCESS_SERVER_USERNAME", "OVPN_ACCESS_SERVER_PROFILE"];
+
+/// Reads a `.ovpn` body into items. Errors inside a block come before
+/// the block itself.
+pub fn entries(config: &str) -> Vec<Entry<'_>> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, &str, String, String)> = None;
+    for (i, raw) in config.lines().enumerate() {
+        let line = i + 1;
+        let bad = |text, m: String| Entry {
+            line,
+            text,
+            item: Item::Bad(m),
+        };
+        // Read lines exactly as openvpn will: ASCII only (so trimming agrees
+        // with C isspace), no line openvpn would split.
+        if raw.len() > MAX_LINE {
+            out.push(bad(
+                raw,
+                format!("line longer than {MAX_LINE} bytes; openvpn would split it"),
+            ));
+            continue;
+        }
+        if let Some(c) = raw.chars().find(|c| c.is_control() && *c != '\t') {
+            out.push(bad(raw, format!("control character {c:?}")));
+            continue;
+        }
+        if let Some(c) = raw.chars().find(|c| !c.is_ascii()) {
+            out.push(bad(
+                raw,
+                format!("non-ASCII character {c:?}; the config is ASCII text"),
+            ));
+            continue;
+        }
+        let text = raw.trim_ascii();
+        if let Some((first, open_text, name, mut body)) = open.take() {
+            // openvpn ends a block at a line that starts with the close tag
+            // and drops the rest of it: text there would hide what follows.
+            let close = format!("</{name}>");
+            if let Some(rest) = text.strip_prefix(close.as_str()) {
+                if !rest.is_empty() {
+                    out.push(bad(text, format!("text after `{close}`")));
+                }
+                out.push(Entry {
+                    line: first,
+                    text: open_text,
+                    item: Item::Block {
+                        name,
+                        body,
+                        close: Some(line),
+                    },
+                });
+            } else if text.contains('<') {
+                out.push(bad(text, format!("`<` inside `<{name}>`")));
+                open = Some((first, open_text, name, body));
+            } else {
+                body.push_str(text);
+                body.push('\n');
+                open = Some((first, open_text, name, body));
+            }
+            continue;
+        }
+        let upper = text.to_ascii_uppercase();
+        let item = if let Some(marker) = USER_MARKERS.iter().find(|m| upper.contains(*m)) {
+            Item::UserMarker(marker)
+        } else if text.is_empty() || text.starts_with(['#', ';']) {
+            Item::Comment
+        } else if let Some(name) = text.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+            if let Some(stray) = name.strip_prefix('/') {
+                Item::Bad(format!("`</{stray}>` closes no block"))
+            } else {
+                open = Some((line, text, name.to_owned(), String::new()));
+                continue;
+            }
+        } else {
+            match tokens(text) {
+                Err(m) => Item::Bad(m),
+                Ok(words) => match words.split_first() {
+                    None => Item::Comment,
+                    Some((name, args)) => Item::Directive {
+                        name: name.strip_prefix("--").unwrap_or(name).to_owned(),
+                        args: args.to_vec(),
+                    },
+                },
+            }
+        };
+        out.push(Entry { line, text, item });
+    }
+    if let Some((line, text, name, body)) = open {
+        out.push(Entry {
+            line,
+            text,
+            item: Item::Block {
+                name,
+                body,
+                close: None,
+            },
+        });
+    }
+    out
 }
 
 /// Checks every line; returns the `remote` lines.
 pub(crate) fn check_config(path: &str, config: &str, errs: &mut Errors) -> Vec<Remote> {
     let mut remotes = Vec::new();
     let mut saw_remote = false;
-    let mut block: Option<Block> = None;
-    for (i, line) in config.lines().enumerate() {
-        let at = format!("{path}:{}", i + 1);
-        // Read lines exactly as openvpn will: ASCII only (so trimming agrees
-        // with C isspace), no line openvpn would split.
-        if line.len() > MAX_LINE {
-            errs.add(
-                at,
-                format!("line longer than {MAX_LINE} bytes; openvpn would split it"),
-            );
-            continue;
-        }
-        if let Some(c) = line.chars().find(|c| c.is_control() && *c != '\t') {
-            errs.add(at, format!("control character {c:?}"));
-            continue;
-        }
-        if let Some(c) = line.chars().find(|c| !c.is_ascii()) {
-            errs.add(
-                at,
-                format!("non-ASCII character {c:?}; the config is ASCII text"),
-            );
-            continue;
-        }
-        let line = line.trim_ascii();
-        if let Some(mut b) = block.take() {
-            // openvpn ends a block at a line that starts with the close tag
-            // and drops the rest of it: text there would hide what follows.
-            let close = format!("</{}>", b.name);
-            if let Some(rest) = line.strip_prefix(close.as_str()) {
-                if !rest.is_empty() {
-                    errs.add(at, format!("text after `{close}`"));
-                }
-                if b.allowed
-                    && let Err(m) = check_block(&b.name, &b.body)
-                {
-                    errs.add(format!("{path}:{}", b.line), m);
-                }
-            } else if line.contains('<') {
-                errs.add(at, format!("`<` inside `<{}>`", b.name));
-                block = Some(b);
-            } else {
-                b.body.push_str(line);
-                b.body.push('\n');
-                block = Some(b);
-            }
-            continue;
-        }
-        let upper = line.to_ascii_uppercase();
-        if let Some(marker) = USER_MARKERS.iter().find(|m| upper.contains(*m)) {
-            errs.add(
+    for e in entries(config) {
+        let at = format!("{path}:{}", e.line);
+        match e.item {
+            Item::Comment => {}
+            Item::UserMarker(marker) => errs.add(
                 at,
                 format!("`{marker}` names a user; a Profile holds no username"),
-            );
-            continue;
-        }
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
-            if let Some(stray) = name.strip_prefix('/') {
-                errs.add(at, format!("`</{stray}>` closes no block"));
-                continue;
+            ),
+            Item::Bad(m) => errs.add(at, m),
+            Item::Block { name, body, close } => {
+                if !BLOCKS.contains(&name.as_str()) {
+                    errs.add(at.clone(), block_refusal(&name));
+                } else if close.is_some()
+                    && let Err(m) = check_block(&name, &body)
+                {
+                    errs.add(at.clone(), m);
+                }
+                if close.is_none() {
+                    errs.add(at, format!("`<{name}>` is never closed"));
+                }
             }
-            let allowed = BLOCKS.contains(&name);
-            if !allowed {
-                errs.add(at, block_refusal(name));
+            Item::Directive { name, args } => {
+                saw_remote |= name == "remote";
+                match directive(&name, &args) {
+                    Ok(Some(remote)) => remotes.push(remote),
+                    Ok(None) => {}
+                    Err(m) => errs.add(at, m),
+                }
             }
-            block = Some(Block {
-                name: name.to_owned(),
-                line: i + 1,
-                allowed,
-                body: String::new(),
-            });
-            continue;
         }
-        let words = match tokens(line) {
-            Ok(words) => words,
-            Err(m) => {
-                errs.add(at, m);
-                continue;
-            }
-        };
-        let Some((name, args)) = words.split_first() else {
-            continue;
-        };
-        let name = name.strip_prefix("--").unwrap_or(name);
-        saw_remote |= name == "remote";
-        match directive(name, args) {
-            Ok(Some(remote)) => remotes.push(remote),
-            Ok(None) => {}
-            Err(m) => errs.add(at, m),
-        }
-    }
-    if let Some(b) = block {
-        errs.add(
-            format!("{path}:{}", b.line),
-            format!("`<{}>` is never closed", b.name),
-        );
     }
     if !saw_remote {
         errs.add(path, "no `remote` line: name at least one server");

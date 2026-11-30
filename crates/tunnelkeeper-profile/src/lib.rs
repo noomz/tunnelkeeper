@@ -8,6 +8,11 @@
 mod host;
 mod ipsec;
 mod openvpn;
+
+/// The `.ovpn` line reader the validator uses, shared with the importer.
+pub mod ovpn {
+    pub use crate::openvpn::{Entry, Item, USER_MARKERS, entries};
+}
 mod profile;
 mod walk;
 
