@@ -628,7 +628,14 @@ async fn add_all<P: Platform>(
         entries.push(journal.add_route(platform, &route).await?);
     }
     if let Some(dns) = dns_config(tun, plan) {
-        entries.push(journal.set_dns(platform, &dns).await?);
+        match journal.set_dns(platform, &dns).await {
+            Ok(entry) => entries.push(entry),
+            // Split DNS without systemd-resolved (§C.arch T19): no DNS, Tunnel goes on.
+            Err(JournalError::Platform(PlatformError::Unsupported(why))) => {
+                tracing::warn!(iface = tun, "DNS not installed: {why}");
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }

@@ -68,6 +68,12 @@ pub async fn run(config: Config) -> Result<(), RunError> {
     let epoch = epoch::bump(&config.state_dir).map_err(RunError::Epoch)?;
     #[cfg(target_os = "macos")]
     revert_leftovers(&config.state_dir, &tunnelkeeper_platform::MacOs::new()).await?;
+    #[cfg(target_os = "linux")]
+    revert_leftovers(
+        &config.state_dir,
+        &tunnelkeeper_platform::Linux::new(&config.state_dir),
+    )
+    .await?;
     let hub = Arc::new(Hub::new(epoch));
     // Loaded before the socket exists, so the first snapshot lists them.
     let store = Arc::new(Store::open(&config.profiles, hub.clone()).map_err(RunError::Profiles)?);
@@ -83,7 +89,7 @@ pub async fn run(config: Config) -> Result<(), RunError> {
 
 /// V1: nothing an earlier run applied survives this start. A failed revert
 /// stays in the journal and is tried again next start.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 async fn revert_leftovers<P: tunnelkeeper_platform::Platform>(
     state_dir: &std::path::Path,
     platform: &P,

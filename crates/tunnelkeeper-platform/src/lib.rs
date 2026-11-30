@@ -6,6 +6,8 @@
 mod model;
 mod platform;
 mod secret;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod split;
 
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -17,6 +19,11 @@ pub use macos::{MacOs, open_utun};
 
 #[cfg(target_os = "macos")]
 pub mod macos_service;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::Linux;
 
 pub use model::{
     Address, Applied, DnsConfig, DnsScope, InterfaceInfo, PlatformError, Route, RouteVia, Uplink,

@@ -18,7 +18,7 @@ use tunnelkeeper_daemon::backoff::{BUDGET, Backoff};
 use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Report};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_platform::fake::{Op, default_uplink};
-use tunnelkeeper_platform::{DnsScope, Platform, Route, Uplink};
+use tunnelkeeper_platform::{DnsScope, Platform, PlatformError, Route, Uplink};
 
 #[tokio::test(start_paused = true)]
 async fn admission_rules() {
@@ -295,6 +295,29 @@ async fn up_after_apply() {
         h.info(&id).await.gateway.as_deref(),
         Some("vpn.example.net")
     );
+}
+
+/// §C.arch T19: Split DNS the OS cannot install (no systemd-resolved) is
+/// skipped; routes stay and the Tunnel still comes up.
+#[tokio::test(start_paused = true)]
+async fn split_dns_unsupported_skips_dns() {
+    let h = H::new().await;
+    let id = h.connect(spec("a", None, &[])).await;
+    h.os.fail_next_with(
+        Op::SetDns,
+        PlatformError::Unsupported("split DNS needs systemd-resolved".into()),
+    );
+    h.event(
+        &id,
+        EngineEvent::Configured(pushed(&["10.0.0.0/8"], &["corp.example"])),
+    )
+    .await;
+    assert_eq!(h.info(&id).await.state, TunnelState::Up);
+    assert!(h.routes_into("10.0.0.0/8"));
+    assert!(h.os.state().dns.is_empty());
+    // Disconnect still leaves the OS clean.
+    h.tunnels.disconnect(&id).await.unwrap();
+    assert!(h.os.is_clean());
 }
 
 #[tokio::test(start_paused = true)]

@@ -6,9 +6,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use ipnet::{IpNet, Ipv4Net, Ipv6Net};
+use ipnet::IpNet;
 
 use super::sockaddr::{self, Sa};
+use crate::split::halves;
 use crate::{PlatformError, Route, RouteVia, Uplink};
 
 type Result<T> = std::result::Result<T, PlatformError>;
@@ -90,29 +91,6 @@ pub(crate) fn parse(b: &[u8]) -> Option<(Msg, usize)> {
         off += sockaddr::roundup(sa_len);
     }
     Some((msg, len))
-}
-
-/// `/0` → its two `/1` halves; anything else as is.
-pub(crate) fn halves(dest: IpNet) -> Vec<IpNet> {
-    match dest {
-        IpNet::V4(n) if n.prefix_len() == 0 => vec![
-            Ipv4Net::new(Ipv4Addr::new(0, 0, 0, 0), 1)
-                .expect("/1")
-                .into(),
-            Ipv4Net::new(Ipv4Addr::new(128, 0, 0, 0), 1)
-                .expect("/1")
-                .into(),
-        ],
-        IpNet::V6(n) if n.prefix_len() == 0 => vec![
-            Ipv6Net::new("::".parse().expect("ip"), 1)
-                .expect("/1")
-                .into(),
-            Ipv6Net::new("8000::".parse().expect("ip"), 1)
-                .expect("/1")
-                .into(),
-        ],
-        other => vec![other.trunc()],
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
