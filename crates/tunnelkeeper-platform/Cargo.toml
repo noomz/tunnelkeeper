@@ -26,6 +26,12 @@ objc2-service-management = { version = "0.3", default-features = false, features
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-system-configuration = { version = "0.3", default-features = false, features = ["std", "SCDynamicStore"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rtnetlink = { version = "0.24", default-features = false, features = ["tokio_socket"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy"] }
+tokio = { version = "1", features = ["sync", "rt", "net", "time"] }
+
 [dev-dependencies]
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt"] }

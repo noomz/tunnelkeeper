@@ -63,7 +63,7 @@ impl FakeState {
 struct Inner {
     state: FakeState,
     next_tun: u32,
-    fail: Vec<Op>,
+    fail: Vec<(Op, PlatformError)>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +115,12 @@ impl FakePlatform {
 
     /// The next call of `op` fails with [`PlatformError::Os`]; later calls succeed.
     pub fn fail_next(&self, op: Op) {
-        self.lock().fail.push(op);
+        self.fail_next_with(op, PlatformError::Os(format!("injected failure: {op:?}")));
+    }
+
+    /// The next call of `op` fails with `err`; later calls succeed.
+    pub fn fail_next_with(&self, op: Op, err: PlatformError) {
+        self.lock().fail.push((op, err));
     }
 
     /// Simulate a network change: new uplink (or none) and a bump on
@@ -139,9 +144,8 @@ impl FakePlatform {
 
     fn run<T>(&self, op: Op, f: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
         let mut inner = self.lock();
-        if let Some(i) = inner.fail.iter().position(|o| *o == op) {
-            inner.fail.remove(i);
-            return Err(PlatformError::Os(format!("injected failure: {op:?}")));
+        if let Some(i) = inner.fail.iter().position(|(o, _)| *o == op) {
+            return Err(inner.fail.remove(i).1);
         }
         f(&mut inner)
     }

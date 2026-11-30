@@ -97,6 +97,8 @@ pub enum Applied {
 pub enum PlatformError {
     NoSuchInterface(String),
     AlreadyExists(String),
+    /// The OS cannot do this here, e.g. split DNS without systemd-resolved.
+    Unsupported(String),
     Os(String),
 }
 
@@ -105,6 +107,7 @@ impl fmt::Display for PlatformError {
         match self {
             Self::NoSuchInterface(name) => write!(f, "no such interface: {name}"),
             Self::AlreadyExists(what) => write!(f, "already exists: {what}"),
+            Self::Unsupported(what) => write!(f, "unsupported: {what}"),
             Self::Os(msg) => write!(f, "os error: {msg}"),
         }
     }
