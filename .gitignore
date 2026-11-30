@@ -1,3 +1,5 @@
 .DS_Store
 /target
+/engines/.cache/
+/engines/.work/
 /crates/tunnelkeeper-gui/gen/
