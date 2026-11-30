@@ -27,9 +27,10 @@ use tunnelkeeper_profile::{Profile, validate, validate_name};
 
 use crate::hub::Hub;
 
-/// Biggest file listed: keeps a `profile_get` reply well under the 4 MiB
-/// Daemon frame bound.
-pub const MAX_FILE: u64 = 1 << 20;
+/// Biggest file listed. JSON escapes a control byte as 6 bytes, so even
+/// the worst file of this size gives a `profile_get` reply under the 4 MiB
+/// Daemon frame bound (B5).
+pub const MAX_FILE: u64 = 512 << 10;
 
 const EXT: &str = ".toml";
 
@@ -349,10 +350,10 @@ fn invalid(errors: Vec<String>) -> ApiError {
     e
 }
 
-/// Disk trouble (full, read-only). The Errors list has no code for it.
+/// Disk trouble (full, read-only): `store_failed {detail}`, I/O kind only.
 fn store_error(e: io::Error) -> ApiError {
     tracing::warn!(error = %e, "profile store I/O failed");
-    let mut err = ApiError::new(ErrorCode::BadRequest);
+    let mut err = ApiError::new(ErrorCode::StoreFailed);
     err.detail = Some(format!("profile store: {}", e.kind()));
     err
 }

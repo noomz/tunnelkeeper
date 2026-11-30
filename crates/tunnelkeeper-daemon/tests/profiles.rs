@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use common::{FakeEngines, H, code};
 use tempfile::TempDir;
+use tunnelkeeper_api::codec::DAEMON_FRAME_MAX;
 use tunnelkeeper_api::error::{ApiError, ErrorCode};
 use tunnelkeeper_api::wire::{
     Command, DaemonMsg, Engine, Event, ProfileMeta, Protocol, Reply, TunnelState,
@@ -285,6 +286,16 @@ async fn store_lists_and_publishes() {
     let e = s.connect("broken").await.expect_err("invalid");
     assert_eq!(e.code, ErrorCode::ProfileInvalid);
     assert!(!e.errors.is_empty());
+    // Worst file at the cap (every byte JSON-escaped) still fits one frame (B5).
+    std::fs::write(s.file("max"), vec![1u8; MAX_FILE as usize]).expect("write");
+    s.d.rescan().await;
+    let got = s.get("max").await.expect("get at cap");
+    let frame = serde_json::to_vec(&DaemonMsg::Reply(got)).expect("encode");
+    assert!(frame.len() < DAEMON_FRAME_MAX, "{} bytes", frame.len());
+    std::fs::remove_file(s.file("max")).expect("rm");
+    s.d.rescan().await;
+    s.changed();
+
     for hidden in ["link", "big", "dir", "Upper"] {
         assert_eq!(
             code(s.get(hidden).await.expect_err(hidden)),
@@ -476,4 +487,33 @@ async fn store_watch_reloads() {
     .expect("profiles_changed within 10 s");
     assert_eq!(names, ["w"]);
     assert_eq!(s.list().await, [meta("w", true, Some(Protocol::Openvpn))]);
+}
+
+#[tokio::test]
+async fn store_failed_on_disk_error() {
+    // B5: a store that cannot be written answers store_failed, not
+    // bad_request; nothing half-written stays behind.
+    if nix::unistd::Uid::effective().is_root() {
+        return; // root ignores the read-only mode below
+    }
+    let s = S::new().await;
+    s.put("a", OVPN, None).await.expect("put");
+    let perms = |m| std::fs::Permissions::from_mode(m);
+    std::fs::set_permissions(s.root(), perms(0o500)).expect("chmod");
+    let put = s.put("b", OVPN, None).await;
+    let update = s.put("a", OVPN2, Some(&rev(OVPN.as_bytes()))).await;
+    let delete = s.delete("a", None).await;
+    std::fs::set_permissions(s.root(), perms(0o700)).expect("chmod back");
+    for r in [put, update, delete] {
+        let e = r.expect_err("read-only store");
+        assert_eq!(e.code, ErrorCode::StoreFailed);
+        assert!(
+            e.detail
+                .as_deref()
+                .is_some_and(|d| d.starts_with("profile store: ")),
+            "{e:?}"
+        );
+    }
+    assert_eq!(s.entries(), ["a.toml"]);
+    assert_eq!(std::fs::read_to_string(s.file("a")).expect("read"), OVPN);
 }
