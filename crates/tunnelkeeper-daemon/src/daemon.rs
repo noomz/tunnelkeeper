@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use tunnelkeeper_api::error::{ApiError, ErrorCode};
+use tunnelkeeper_api::error::ApiError;
 use tunnelkeeper_api::wire::{AnswerValues, Command, Engine, PromptId, Reply, TunnelId};
 use tunnelkeeper_platform::Platform;
 use tunnelkeeper_profile::{Profile, Settings};
@@ -67,37 +67,6 @@ impl<P: Platform, E: Engines> TunnelOps for Tunnels<P, E> {
     async fn profile_changed(&self, profile: &str, rev: Option<&str>) {
         Tunnels::profile_changed(self, profile, rev).await
     }
-}
-
-/// `daemon run` until a real Platform (T18, T19) and Engines (T22) exist:
-/// no Tunnels, so none to disconnect, answer for, or keep a Profile busy.
-pub struct NoTunnels;
-
-impl TunnelOps for NoTunnels {
-    async fn connect(&self, _spec: ConnectSpec, _conn: u64) -> Result<TunnelId, ApiError> {
-        let mut e = ApiError::new(ErrorCode::BadRequest);
-        e.detail = Some("Tunnels not built yet (T18, T19, T22)".into());
-        Err(e)
-    }
-
-    async fn disconnect(&self, _id: &TunnelId) -> Result<(), ApiError> {
-        Err(ApiError::new(ErrorCode::NoSuchTunnel))
-    }
-
-    async fn answer(
-        &self,
-        _conn: u64,
-        _prompt: &PromptId,
-        _values: AnswerValues,
-    ) -> Result<(), ApiError> {
-        Err(ApiError::new(ErrorCode::NoSuchPrompt))
-    }
-
-    async fn has_live(&self, _profile: &str) -> bool {
-        false
-    }
-
-    async fn profile_changed(&self, _profile: &str, _rev: Option<&str>) {}
 }
 
 pub struct Daemon<T> {
@@ -218,5 +187,9 @@ pub fn connect_spec(name: String, profile: &Profile, rev: String) -> ConnectSpec
         dns_servers: profile.dns_servers.clone(),
         dns_domains: profile.dns_domains.clone(),
         ipv6_leak: profile.ipv6_leak,
+        ipsec: match &profile.settings {
+            Settings::Ipsec(ipsec) => Some(ipsec.clone()),
+            _ => None,
+        },
     }
 }

@@ -14,6 +14,7 @@ type Result<T> = std::result::Result<T, PlatformError>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     CreateTun,
+    HoldTun,
     DestroyTun,
     AddAddress,
     RemoveAddress,
@@ -31,6 +32,8 @@ pub struct FakeState {
     /// Interfaces that exist without the Daemon (en0 and the like).
     pub physical: BTreeSet<String>,
     pub tuns: BTreeSet<String>,
+    /// Tuns the Daemon holds itself (`hold_tun`); a subset of `tuns`.
+    pub held: BTreeSet<String>,
     pub addresses: BTreeSet<Address>,
     pub routes: BTreeSet<Route>,
     pub dns: BTreeMap<String, DnsConfig>,
@@ -166,10 +169,22 @@ impl Platform for FakePlatform {
         })
     }
 
+    async fn hold_tun(&self, name: &str) -> Result<()> {
+        self.run(Op::HoldTun, |inner| {
+            let s = &mut inner.state;
+            if !s.tuns.contains(name) {
+                return Err(PlatformError::NoSuchInterface(name.to_owned()));
+            }
+            s.held.insert(name.to_owned());
+            Ok(())
+        })
+    }
+
     async fn destroy_tun(&self, name: &str) -> Result<()> {
         self.run(Op::DestroyTun, |inner| {
             let s = &mut inner.state;
             if s.tuns.remove(name) {
+                s.held.remove(name);
                 s.addresses.retain(|a| a.iface != name);
                 s.routes.retain(|r| r.iface() != name);
                 s.dns.remove(name);
@@ -417,6 +432,20 @@ mod tests {
         let json = serde_json::to_string(&records).unwrap();
         let back: Vec<Applied> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, records);
+    }
+
+    #[tokio::test]
+    async fn fake_hold_tun_needs_tun_and_ends_with_it() {
+        let p = FakePlatform::new();
+        assert!(matches!(
+            p.hold_tun("tun9").await,
+            Err(PlatformError::NoSuchInterface(_))
+        ));
+        let tun = p.create_tun().await.unwrap();
+        p.hold_tun(&tun).await.unwrap();
+        assert!(p.state().held.contains(&tun));
+        p.destroy_tun(&tun).await.unwrap();
+        assert!(p.state().held.is_empty() && p.state().is_clean());
     }
 
     #[tokio::test]

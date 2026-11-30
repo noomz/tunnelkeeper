@@ -280,7 +280,7 @@ fn wire_error_codes_match_spec_names() {
     let spec = "unsupported_version profile_busy full_tunnel_active route_overlap prompt_closed \
                 no_such_tunnel profile_invalid profile_conflict bad_frame bad_request hello_required \
                 stale_epoch no_such_profile no_such_prompt answer_invalid too_many_clients \
-                store_failed";
+                store_failed engine_busy";
     assert_eq!(names, spec.split_whitespace().collect::<Vec<_>>());
     for c in ErrorCode::ALL {
         assert_eq!(serde_json::to_value(c).expect("encode"), json!(c.as_str()));

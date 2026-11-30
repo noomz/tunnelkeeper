@@ -4,7 +4,8 @@
 //! `reconnect_only_on_transport_failure`, V18 `admission_rules`, V19
 //! `up_after_apply`, V23 `reconnect_holds_routes` (L0 half), V34
 //! `engine_crash_cleanup` (L0 half). V31 lives in `prompts.rs`. T20: V21
-//! `ipv6_blackhole` (L0 half; L1 → T28), V22 `split_dns_unused`.
+//! `ipv6_blackhole` (L0 half; L1 → T28), V22 `split_dns_unused`. T23: V20
+//! `routes_outside_policy` (L0 half), `ipsec_engine_busy`, `daemon_holds_ipsec_tun`.
 #![forbid(unsafe_code)]
 
 mod common;
@@ -18,7 +19,7 @@ use ipnet::IpNet;
 use tunnelkeeper_api::error::ErrorCode;
 use tunnelkeeper_api::wire::{Engine, EngineState, Event, FailReason, TunnelState, Warning};
 use tunnelkeeper_daemon::backoff::{BUDGET, Backoff};
-use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Report};
+use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Pushed, Report};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_platform::fake::{Op, default_uplink};
 use tunnelkeeper_platform::{DnsScope, Platform, PlatformError, Route, RouteVia, Uplink};
@@ -726,4 +727,120 @@ async fn gateway_pin_shared() {
         h.tunnels.disconnect(&last).await.expect("disconnect");
         assert!(h.os.is_clean(), "last user removes the pin");
     }
+}
+
+/// V20: an effective route outside the negotiated traffic selectors fails
+/// the Tunnel `routes_outside_policy`; nothing trimmed, nothing left applied.
+#[tokio::test(start_paused = true)]
+async fn routes_outside_policy() {
+    // Profile routes reach past what the Gateway granted.
+    let h = H::new().await;
+    let id = h
+        .connect(ConnectSpec {
+            routes: Some(nets(&["10.1.0.0/16", "10.9.0.0/16"])),
+            ..ipsec_spec("a", None)
+        })
+        .await;
+    let granted = Pushed {
+        selectors: Some(nets(&["10.1.0.0/16"])),
+        ..pushed(&["10.1.0.0/16"], &[])
+    };
+    h.event(&id, EngineEvent::Configured(granted)).await;
+    let info = h.info(&id).await;
+    assert_eq!(info.state, TunnelState::Failed);
+    assert_eq!(info.reason, Some(FailReason::RoutesOutsidePolicy));
+    assert!(h.os.state().is_clean(), "{:?}", h.os.state());
+
+    // An IPv6 route with IPv4-only selectors is outside too.
+    let h = H::new().await;
+    let id = h
+        .connect(ConnectSpec {
+            routes: Some(nets(&["10.1.0.0/16", "fd00::/8"])),
+            ..ipsec_spec("a", None)
+        })
+        .await;
+    let granted = Pushed {
+        selectors: Some(nets(&["0.0.0.0/0"])),
+        ..pushed(&[], &[])
+    };
+    h.event(&id, EngineEvent::Configured(granted)).await;
+    assert_eq!(
+        h.info(&id).await.reason,
+        Some(FailReason::RoutesOutsidePolicy)
+    );
+
+    // Two selectors covering a route together: inside. A Full tunnel's IPv6
+    // blackhole is not a route to check.
+    let h = H::new().await;
+    let id = h.connect(ipsec_spec("a", None)).await;
+    let granted = Pushed {
+        selectors: Some(nets(&["10.1.0.0/24", "10.1.1.0/24"])),
+        ..pushed(&["10.1.0.0/23"], &[])
+    };
+    h.event(&id, EngineEvent::Configured(granted)).await;
+    assert_eq!(h.info(&id).await.state, TunnelState::Up);
+    let h = H::new().await;
+    let full = Pushed {
+        selectors: Some(nets(&["0.0.0.0/0"])),
+        ..pushed(&["0.0.0.0/0"], &[])
+    };
+    h.up(ipsec_spec("a", None), full).await;
+    assert!(h.routes_into("::/0"), "blackhole applied");
+
+    // No selectors (not IPsec): nothing to check.
+    let h = H::new().await;
+    h.up(spec("a", None, &[]), pushed(&["10.9.0.0/16"], &[]))
+        .await;
+}
+
+/// §C.arch T23: one charon holds one credential set, so IPsec Tunnels
+/// coexist only when each has its own `remote_id` (`engine_busy` else).
+#[tokio::test(start_paused = true)]
+async fn ipsec_engine_busy() {
+    let h = H::new().await;
+    let busy = |r: Result<_, tunnelkeeper_api::ApiError>| r.err().map(code);
+    let a = h.connect(ipsec_spec("a", None)).await;
+    let r = h
+        .tunnels
+        .connect(ipsec_spec("b", Some("gw-b")), h.conn)
+        .await;
+    assert_eq!(
+        busy(r),
+        Some(ErrorCode::EngineBusy),
+        "live Tunnel without remote_id"
+    );
+    h.connect(spec("o", None, &[])).await;
+
+    // A failed Tunnel holds no credentials.
+    h.event(&a, EngineEvent::Failed(FailureClass::Auth)).await;
+    h.connect(ipsec_spec("b", Some("gw-b"))).await;
+    let r = h.tunnels.connect(ipsec_spec("c", None), h.conn).await;
+    assert_eq!(
+        busy(r),
+        Some(ErrorCode::EngineBusy),
+        "new Tunnel without remote_id"
+    );
+    let r = h
+        .tunnels
+        .connect(ipsec_spec("c", Some("GW-B")), h.conn)
+        .await;
+    assert_eq!(busy(r), Some(ErrorCode::EngineBusy), "same remote_id");
+    h.connect(ipsec_spec("d", Some("gw-d"))).await;
+}
+
+/// Kernel IPsec: no Engine opens the tun, the Daemon holds it (§C.arch T23).
+#[tokio::test(start_paused = true)]
+async fn daemon_holds_ipsec_tun() {
+    let h = H::new().await;
+    h.connect(ipsec_spec("a", None)).await;
+    h.connect(spec("o", None, &[])).await;
+    let s = h.os.state();
+    assert_eq!((s.tuns.len(), s.held.len()), (2, 1));
+
+    // Hold fails: the tun goes again, the Tunnel fails.
+    let h = H::new().await;
+    h.os.fail_next(Op::HoldTun);
+    let id = h.connect(ipsec_spec("a", None)).await;
+    assert_eq!(h.info(&id).await.reason, Some(FailReason::EngineCrashed));
+    assert!(h.os.state().is_clean());
 }

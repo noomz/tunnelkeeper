@@ -113,6 +113,16 @@ impl Platform for Linux {
         Ok(name)
     }
 
+    /// Persistent tun: exists without a holder (no reader → carrier down,
+    /// routes still used).
+    async fn hold_tun(&self, name: &str) -> Result<()> {
+        if lock(&self.shared.tuns).contains(name) {
+            Ok(())
+        } else {
+            Err(PlatformError::NoSuchInterface(name.to_owned()))
+        }
+    }
+
     async fn destroy_tun(&self, name: &str) -> Result<()> {
         net::delete_link(name).await?;
         lock(&self.shared.tuns).remove(name);
