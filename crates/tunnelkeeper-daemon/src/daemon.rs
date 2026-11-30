@@ -217,5 +217,6 @@ pub fn connect_spec(name: String, profile: &Profile, rev: String) -> ConnectSpec
         exclude: profile.exclude.clone(),
         dns_servers: profile.dns_servers.clone(),
         dns_domains: profile.dns_domains.clone(),
+        ipv6_leak: profile.ipv6_leak,
     }
 }

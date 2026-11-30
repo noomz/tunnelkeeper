@@ -5,7 +5,7 @@
 //! The prompt broker lives under the same lock (V25): an open prompt is
 //! closed (`prompt_closed` published) before its Tunnel's next event.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use std::net::IpAddr;
@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use tunnelkeeper_api::error::{ApiError, ErrorCode};
 use tunnelkeeper_api::wire::{
     AnswerValues, EngineState, Event, PromptId, PromptKind, PromptOutcome, TunnelId, TunnelInfo,
+    Warning,
 };
 
 use tunnelkeeper_platform::{
@@ -55,6 +56,18 @@ struct State {
     network_up: bool,
     jitter: JitterFn,
     broker: Broker,
+    /// Gateway host pins by Gateway address, shared by every Tunnel on that
+    /// Gateway (§C.arch T20).
+    pins: BTreeMap<IpAddr, Pin>,
+}
+
+/// Host route to a Gateway through the uplink, so Tunnel traffic to the
+/// Gateway itself never enters a Tunnel. Applied before the plan's routes,
+/// moved on network change (§C.arch T18); the last user's revert removes it.
+struct Pin {
+    route: Route,
+    entry: Entry,
+    users: BTreeSet<TunnelId>,
 }
 
 struct Slot {
@@ -62,10 +75,11 @@ struct Slot {
     tun: Option<(String, Entry)>,
     /// Journal entries of the applied plan, oldest first.
     entries: Vec<Entry>,
-    /// Host route to the Gateway through the uplink; applied before the
-    /// plan's routes, moved on network change (§C.arch T18).
-    pin: Option<(Route, Entry)>,
+    /// Key of the [`Pin`] this Tunnel uses.
+    pin: Option<IpAddr>,
     plan: Option<Plan>,
+    /// Warnings of the applied plan (`dns_unused`); go with it.
+    warnings: Vec<Warning>,
     /// `conn` whose `connect` made the Tunnel; on every prompt of it.
     requested_by: Option<u64>,
     /// Reusable answers; zeroed on drop (removal, replacement, exit).
@@ -96,6 +110,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 network_up,
                 jitter: Box::new(jitter),
                 broker,
+                pins: BTreeMap::new(),
             }),
             due_tx,
             inbox: std::sync::Mutex::new(Some((due_rx, changes))),
@@ -185,6 +200,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             entries: Vec::new(),
             pin: None,
             plan: None,
+            warnings: Vec::new(),
             requested_by: Some(conn),
             secrets: Secrets::default(),
         };
@@ -422,31 +438,43 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
     }
 
     /// Old pin out first: the kernel holds one unscoped route per host, and
-    /// the old uplink is no use anymore. No uplink → pins stay (caller).
+    /// the old uplink is no use anymore. No uplink → pins stay (caller). A
+    /// shared pin moves once.
     async fn move_pins(&self, st: &mut State, uplink: &Uplink) {
-        let moving: Vec<(TunnelId, Route, Entry)> = st
-            .slots
+        let moving: Vec<(IpAddr, Route)> = st
+            .pins
             .iter()
-            .filter_map(|(id, slot)| {
-                let (old, entry) = slot.pin.clone()?;
-                let new = Route::gateway_pin(old.dest.addr(), uplink);
-                (new != old).then(|| (id.clone(), new, entry))
+            .filter_map(|(gateway, pin)| {
+                let new = Route::gateway_pin(*gateway, uplink);
+                (new != pin.route).then_some((*gateway, new))
             })
             .collect();
-        for (id, new, old) in moving {
-            if let Err(e) = st.journal.remove(&self.platform, old).await {
-                tracing::warn!(tunnel = %id.0, error = %e, "old Gateway pin kept in journal");
-            }
-            let pin = match st.journal.add_route(&self.platform, &new).await {
-                Ok(entry) => Some((new, entry)),
-                Err(JournalError::Platform(PlatformError::AlreadyExists(_))) => None,
-                Err(e) => {
-                    tracing::warn!(tunnel = %id.0, error = %e, "Gateway pin move failed");
-                    None
-                }
+        for (gateway, new) in moving {
+            let Some(old) = st.pins.remove(&gateway) else {
+                continue;
             };
-            if let Some(slot) = st.slots.get_mut(&id) {
-                slot.pin = pin;
+            if let Err(e) = st.journal.remove(&self.platform, old.entry).await {
+                tracing::warn!(%gateway, error = %e, "old Gateway pin kept in journal");
+            }
+            match st.journal.add_route(&self.platform, &new).await {
+                Ok(entry) => {
+                    let pin = Pin {
+                        route: new,
+                        entry,
+                        users: old.users,
+                    };
+                    st.pins.insert(gateway, pin);
+                }
+                Err(e) => {
+                    if !matches!(e, JournalError::Platform(PlatformError::AlreadyExists(_))) {
+                        tracing::warn!(%gateway, error = %e, "Gateway pin move failed");
+                    }
+                    for id in &old.users {
+                        if let Some(slot) = st.slots.get_mut(id) {
+                            slot.pin = None;
+                        }
+                    }
+                }
             }
         }
     }
@@ -534,20 +562,33 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             )));
         };
         self.revert(st, id, false).await;
-        let pin = add_pin(&mut st.journal, &self.platform, id, plan.gateway_addr).await?;
+        let pin = add_pin(st, &self.platform, id, plan.gateway_addr).await?;
         let mut entries = Vec::new();
         let added = add_all(&mut st.journal, &self.platform, &tun, &plan, &mut entries).await;
-        if let Err(e) = added {
-            for entry in entries.into_iter().rev().chain(pin.map(|(_, e)| e)) {
-                if let Err(e) = st.journal.remove(&self.platform, entry).await {
-                    tracing::warn!(tunnel = %id.0, error = %e, "rollback failed; kept in journal");
+        let dns_installed = match added {
+            Ok(installed) => installed,
+            Err(e) => {
+                for entry in entries.into_iter().rev() {
+                    if let Err(e) = st.journal.remove(&self.platform, entry).await {
+                        tracing::warn!(tunnel = %id.0, error = %e, "rollback failed; kept in journal");
+                    }
                 }
+                if let Some(gateway) = pin {
+                    release_pin(st, &self.platform, id, gateway).await;
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
+        // V22: a Split Tunnel whose DNS servers went unused says so.
+        let dns_unused = !plan.shape.full && !plan.dns_servers.is_empty() && !dns_installed;
         let slot = st.slots.get_mut(id).expect("driven Tunnel exists");
         slot.entries = entries;
         slot.pin = pin;
+        slot.warnings = if dns_unused {
+            vec![Warning::DnsUnused]
+        } else {
+            Vec::new()
+        };
         slot.plan = Some(plan);
         Ok(())
     }
@@ -558,29 +599,39 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             return;
         };
         let entries = std::mem::take(&mut slot.entries);
-        let pin = slot.pin.take().map(|(_, entry)| entry);
+        let pin = slot.pin.take();
         slot.plan = None;
+        slot.warnings.clear();
         let tun = if tun {
             slot.tun.take().map(|(_, entry)| entry)
         } else {
             None
         };
-        for entry in entries.into_iter().rev().chain(pin).chain(tun) {
+        for entry in entries.into_iter().rev() {
             if let Err(e) = st.journal.remove(&self.platform, entry).await {
                 tracing::warn!(tunnel = %id.0, error = %e, "revert failed; kept in journal");
             }
         }
+        if let Some(gateway) = pin {
+            release_pin(st, &self.platform, id, gateway).await;
+        }
+        if let Some(entry) = tun
+            && let Err(e) = st.journal.remove(&self.platform, entry).await
+        {
+            tracing::warn!(tunnel = %id.0, error = %e, "tun revert failed; kept in journal");
+        }
     }
 }
 
-/// Host pin to an IPv4 Gateway through the uplink. A route someone else
-/// installed for that host stays theirs: no pin, nothing journalled.
+/// Host pin to an IPv4 Gateway through the uplink; a Tunnel on a Gateway
+/// already pinned joins that pin. A route someone else installed for that
+/// host stays theirs: no pin, nothing journalled. Returns the pin's key.
 async fn add_pin<P: Platform>(
-    journal: &mut Journal,
+    st: &mut State,
     platform: &P,
     id: &TunnelId,
     gateway: Option<IpAddr>,
-) -> Result<Option<(Route, Entry)>, JournalError> {
+) -> Result<Option<IpAddr>, JournalError> {
     let gateway = match gateway {
         Some(IpAddr::V4(v4)) => IpAddr::V4(v4),
         Some(IpAddr::V6(_)) => {
@@ -592,14 +643,44 @@ async fn add_pin<P: Platform>(
             return Ok(None);
         }
     };
+    if let Some(pin) = st.pins.get_mut(&gateway) {
+        pin.users.insert(id.clone());
+        return Ok(Some(gateway));
+    }
     let Ok(Some(uplink)) = platform.uplink().await else {
         return Ok(None);
     };
     let route = Route::gateway_pin(gateway, &uplink);
-    match journal.add_route(platform, &route).await {
-        Ok(entry) => Ok(Some((route, entry))),
+    match st.journal.add_route(platform, &route).await {
+        Ok(entry) => {
+            let users = BTreeSet::from([id.clone()]);
+            st.pins.insert(
+                gateway,
+                Pin {
+                    route,
+                    entry,
+                    users,
+                },
+            );
+            Ok(Some(gateway))
+        }
         Err(JournalError::Platform(PlatformError::AlreadyExists(_))) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// `id` stops using the pin to `gateway`; the last user's release removes it.
+async fn release_pin<P: Platform>(st: &mut State, platform: &P, id: &TunnelId, gateway: IpAddr) {
+    let Some(pin) = st.pins.get_mut(&gateway) else {
+        return;
+    };
+    pin.users.remove(id);
+    if !pin.users.is_empty() {
+        return;
+    }
+    let pin = st.pins.remove(&gateway).expect("present");
+    if let Err(e) = st.journal.remove(platform, pin.entry).await {
+        tracing::warn!(tunnel = %id.0, error = %e, "Gateway pin revert failed; kept in journal");
     }
 }
 
@@ -609,7 +690,7 @@ async fn add_all<P: Platform>(
     tun: &str,
     plan: &Plan,
     entries: &mut Vec<Entry>,
-) -> Result<(), JournalError> {
+) -> Result<bool, JournalError> {
     for addr in &plan.addresses {
         let address = Address {
             iface: tun.to_owned(),
@@ -618,7 +699,7 @@ async fn add_all<P: Platform>(
         };
         entries.push(journal.add_address(platform, &address).await?);
     }
-    for dest in &plan.shape.routes {
+    for dest in plan.shape.routes.iter().chain(&plan.blackhole) {
         let route = Route {
             dest: *dest,
             via: RouteVia::Interface {
@@ -627,21 +708,25 @@ async fn add_all<P: Platform>(
         };
         entries.push(journal.add_route(platform, &route).await?);
     }
-    if let Some(dns) = dns_config(tun, plan) {
-        match journal.set_dns(platform, &dns).await {
-            Ok(entry) => entries.push(entry),
-            // Split DNS without systemd-resolved (§C.arch T19): no DNS, Tunnel goes on.
-            Err(JournalError::Platform(PlatformError::Unsupported(why))) => {
-                tracing::warn!(iface = tun, "DNS not installed: {why}");
-            }
-            Err(e) => return Err(e),
+    let Some(dns) = dns_config(tun, plan) else {
+        return Ok(false);
+    };
+    match journal.set_dns(platform, &dns).await {
+        Ok(entry) => {
+            entries.push(entry);
+            Ok(true)
         }
+        // Split DNS without systemd-resolved (§C.arch T19): no DNS, Tunnel goes on.
+        Err(JournalError::Platform(PlatformError::Unsupported(why))) => {
+            tracing::warn!(iface = tun, "DNS not installed: {why}");
+            Ok(false)
+        }
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 /// Full → primary resolver; Split → its match-domains; Split with none →
-/// no DNS (T20 adds the `dns_unused` warning).
+/// no DNS (the caller flags `dns_unused`).
 fn dns_config(tun: &str, plan: &Plan) -> Option<DnsConfig> {
     if plan.dns_servers.is_empty() {
         return None;
@@ -664,8 +749,10 @@ fn dns_config(tun: &str, plan: &Plan) -> Option<DnsConfig> {
 
 /// The Tunnel's `tunnel` event body; `prompt` comes from the broker.
 fn info(st: &State, id: &TunnelId) -> Option<TunnelInfo> {
-    let mut info = st.slots.get(id)?.tunnel.info();
+    let slot = st.slots.get(id)?;
+    let mut info = slot.tunnel.info();
     info.prompt = st.broker.of_tunnel(id).cloned();
+    info.warnings.clone_from(&slot.warnings);
     Some(info)
 }
 
