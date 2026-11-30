@@ -167,6 +167,14 @@ async fn macos_platform_apply_revert() {
     let v6 = into("::/0");
     os.add_route(&v6).await.expect("::/0 into IPv4-only utun");
     assert_eq!(route_iface("2001:db8::1").as_deref(), Some(a.as_str()));
+    // No Engine behind the utun: give the host its network back at once.
+    os.remove_route(&v6).await.expect("remove ::/0");
+    os.remove_route(&full).await.expect("remove /0");
+    assert_eq!(
+        route_iface("203.0.113.5"),
+        Some(uplink.iface.clone()),
+        "default back to uplink"
+    );
 
     // D4 Split: match-domain resolver, primary service unchanged.
     let primary = primary_iface();
