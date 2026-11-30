@@ -114,6 +114,11 @@ fn ovpn_community_converts_routes_dns_and_keys() {
             .any(|n| n.starts_with("warning: `routes` replaces"))
     );
     assert!(i.notes.iter().any(|n| n.contains("Gateway host")));
+    assert!(
+        i.notes
+            .iter()
+            .any(|n| n.starts_with("warning: `dns_servers` replaces"))
+    );
 }
 
 #[test]
@@ -196,6 +201,39 @@ fn ovpn_redirect_gateway() {
         "client\nremote vpn.example.com\nredirect-gateway ipv6 !ipv4\n{CA}\n"
     )));
     assert_eq!(nets(p.routes.as_deref().unwrap()), ["::/0"]);
+}
+
+#[test]
+fn ovpn_bad_line_in_secret_block_is_not_offered() {
+    let long = "A".repeat(300);
+    let text = format!(
+        "client\nremote vpn.example.com\n{CA}\n<pkcs12>\n{long}\n</pkcs12>\n<key>\nKEY\u{1}SECRET\n</key>\n"
+    );
+    let all = results(text.as_bytes(), Format::Ovpn, "x");
+    let Err(r) = &all[0] else {
+        panic!("accepted a truncated secret")
+    };
+    let msgs: Vec<String> = r
+        .errors
+        .iter()
+        .map(|e| format!("{}: {}", e.path, e.msg))
+        .collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("openvpn.config:8: `<pkcs12>`: line 9")),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("openvpn.config:11: `<key>`: line 12")),
+        "{msgs:?}"
+    );
+    for m in &msgs {
+        assert!(
+            !m.contains("AAAA") && !m.contains("SECRET"),
+            "content leaked: {m}"
+        );
+    }
 }
 
 #[test]

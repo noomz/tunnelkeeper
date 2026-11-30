@@ -45,10 +45,12 @@ pub(crate) fn import(text: &str, stem: &str) -> Draft {
     let mut d = Draft::new(stem);
     let mut lines: Vec<Option<String>> = text.lines().map(|l| Some(l.to_owned())).collect();
     let mut net = Net::default();
+    let mut bad_lines = Vec::new();
     for e in entries(text) {
         let n = e.line;
         let at = format!("{PATH}:{n}");
         match e.item {
+            Item::Bad(_) => bad_lines.push(n),
             Item::UserMarker(marker) => {
                 if marker == "OVPN_ACCESS_SERVER_USERNAME"
                     && let Some(user) = marker_value(e.text, marker)
@@ -68,6 +70,20 @@ pub(crate) fn import(text: &str, stem: &str) -> Draft {
                 body,
                 close: Some(close),
             } => {
+                if !matches!(name.as_str(), "cert" | "key" | "pkcs12" | "auth-user-pass") {
+                    continue;
+                }
+                // The reader leaves bad lines out of `body`: offering it would
+                // hand the keychain a corrupted secret. Name the line, never
+                // its content, and keep the block out of the config.
+                if let Some(bad) = bad_lines.iter().find(|l| (n + 1..=close).contains(*l)) {
+                    drop_lines(&mut lines, n, close);
+                    d.error(
+                        at,
+                        format!("`<{name}>`: line {bad} cannot be read as openvpn reads it (over 255 bytes, control or non-ASCII character); fix it, then import again"),
+                    );
+                    continue;
+                }
                 let field = match name.as_str() {
                     "cert" => Field::Cert,
                     "key" => Field::Key,
@@ -185,7 +201,7 @@ pub(crate) fn import(text: &str, stem: &str) -> Draft {
                     _ => {}
                 }
             }
-            Item::Block { close: None, .. } | Item::Comment | Item::Bad(_) => {}
+            Item::Block { close: None, .. } | Item::Comment => {}
         }
     }
 
@@ -210,11 +226,19 @@ pub(crate) fn import(text: &str, stem: &str) -> Draft {
             "`route-nopull`: `routes` and `dns_servers` hold only this file's lines; DNS domains the server pushes still merge with `dns_domains`"
                 .into(),
         );
-    } else if net.routed {
-        d.notes.push(
-            "warning: `routes` replaces the routes the server pushes (openvpn adds `route` lines to them); add any pushed network you need to `routes`"
-                .into(),
-        );
+    } else {
+        if net.routed {
+            d.notes.push(
+                "warning: `routes` replaces the routes the server pushes (openvpn adds `route` lines to them); add any pushed network you need to `routes`"
+                    .into(),
+            );
+        }
+        if !net.dns_servers.is_empty() {
+            d.notes.push(
+                "warning: `dns_servers` replaces the DNS servers the server pushes (openvpn adds `dhcp-option DNS` to them); add any pushed server you need to `dns_servers`"
+                    .into(),
+            );
+        }
     }
     let mut config = Vec::new();
     for (i, line) in lines.into_iter().enumerate() {
