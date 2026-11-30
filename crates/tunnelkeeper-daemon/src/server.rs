@@ -31,6 +31,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tunnelkeeper_api::codec::{self, FrameError, read_frame, write_msg};
 use tunnelkeeper_api::error::{ApiError, ErrorCode};
 use tunnelkeeper_api::wire::{API_VERSION, Command, DaemonMsg, Hello, Reply, Request};
+use zeroize::Zeroize;
 
 use crate::hub::Hub;
 
@@ -377,7 +378,7 @@ impl Conn {
 
     async fn serve<H: Handler>(&mut self, hub: &Hub, handler: &H, caller: Caller) {
         loop {
-            let frame = match self.read(None).await {
+            let mut frame = match self.read(None).await {
                 Read::Frame(f) => f,
                 Read::Gone => return,
                 Read::Bad => {
@@ -385,14 +386,18 @@ impl Conn {
                     return;
                 }
             };
-            let reply = match parse(&frame) {
+            let len = frame.len();
+            let parsed = parse(&frame);
+            // An `answer` carries secrets in these bytes (V7; best effort).
+            frame.zeroize();
+            let reply = match parsed {
                 Parsed::Hello(_) => bad_request(None, "hello already sent".into()),
                 Parsed::Invalid { id, detail } => {
-                    tracing::debug!(len = frame.len(), "invalid request");
+                    tracing::debug!(len, "invalid request");
                     bad_request(Some(id), detail)
                 }
                 Parsed::BadFrame => {
-                    tracing::debug!(len = frame.len(), "unparseable frame");
+                    tracing::debug!(len, "unparseable frame");
                     hub.reply(caller.conn, reply_err(None, ErrorCode::BadFrame));
                     return;
                 }

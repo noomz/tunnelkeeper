@@ -159,6 +159,18 @@ impl H {
         out
     }
 
+    /// Every byte the Daemon wrote to its state dir (the journal).
+    pub fn state_dir_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(self._dir.path()).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_file() {
+                out.extend(std::fs::read(path).expect("read"));
+            }
+        }
+        out
+    }
+
     pub fn routes_into(&self, tun_routes: &str) -> bool {
         let net = tun_routes.parse().expect("net");
         self.os.state().routes.iter().any(|r| {

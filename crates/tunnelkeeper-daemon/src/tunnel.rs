@@ -9,6 +9,7 @@
 //! - A prompt past its deadline fails `auth_needed`, no retry (V31); an
 //!   answered one returns to the state it interrupted.
 //! - An Engine crash fails `engine_crashed` and reverts at once (V34).
+//! - Every way into `failed` wipes the Tunnel's stored secrets (V7).
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -112,6 +113,8 @@ pub enum Action {
     },
     /// Drop the Tunnel and publish `tunnel_removed`.
     Remove,
+    /// Wipe the Tunnel's stored secrets (V7).
+    Wipe,
 }
 
 /// Time, network and jitter for one step.
@@ -170,6 +173,17 @@ impl Tunnel {
     /// Not failed, not on its way out: holds its Profile and its admission shape.
     pub fn is_live(&self) -> bool {
         !matches!(self.state, TunnelState::Failed | TunnelState::Disconnecting)
+    }
+
+    /// Stored answers may answer an Engine prompt: only on reconnect or
+    /// re-auth, never during the first connect (§C.secret).
+    pub fn reuse_allowed(&self) -> bool {
+        let state = if self.state == TunnelState::NeedsInput {
+            self.resume
+        } else {
+            self.state
+        };
+        matches!(state, TunnelState::Reconnecting | TunnelState::Reauth)
     }
 
     /// Shape for admission, once known.
@@ -308,6 +322,11 @@ impl Tunnel {
         self.applied = false;
         self.generation += 1;
         self.retry_in_s = None;
-        vec![Action::StopEngine, Action::Revert, Action::Publish]
+        vec![
+            Action::StopEngine,
+            Action::Wipe,
+            Action::Revert,
+            Action::Publish,
+        ]
     }
 }
