@@ -330,3 +330,90 @@ impl Tunnel {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn tunnel() -> Tunnel {
+        Tunnel::new(
+            TunnelId::new(1, 1),
+            ConnectSpec {
+                profile: "a".into(),
+                engine: Engine::Openvpn2,
+                routes: None,
+                exclude: Vec::new(),
+                dns_servers: None,
+                dns_domains: Vec::new(),
+            },
+        )
+    }
+
+    fn ctx(now: Instant) -> Ctx {
+        Ctx {
+            now,
+            network_up: true,
+            jitter: 0.0,
+        }
+    }
+
+    /// Steps `inputs` in order; returns the actions of the last step.
+    fn run(t: &mut Tunnel, inputs: Vec<Input>) -> Vec<Action> {
+        let now = Instant::now();
+        inputs
+            .into_iter()
+            .fold(Vec::new(), |_, i| t.step(i, ctx(now)))
+    }
+
+    /// V7: every way into `failed` wipes the Tunnel's stored secrets.
+    #[tokio::test(start_paused = true)]
+    async fn every_failure_wipes_secrets() {
+        let cases: Vec<(FailReason, Vec<Input>)> = vec![
+            (
+                FailReason::AuthFailed,
+                vec![Input::Failed(FailureClass::Auth)],
+            ),
+            (
+                FailReason::UnsupportedInput,
+                vec![Input::Failed(FailureClass::UnsupportedInput)],
+            ),
+            (
+                FailReason::EngineCrashed,
+                vec![Input::Failed(FailureClass::Unclassified)],
+            ),
+            (FailReason::EngineCrashed, vec![Input::Crashed]),
+            (FailReason::EngineCrashed, vec![Input::ApplyFailed]),
+            (FailReason::RouteOverlap, vec![Input::Refused]),
+            (
+                FailReason::AuthNeeded,
+                vec![Input::NeedsInput, Input::PromptExpired],
+            ),
+        ];
+        for (reason, inputs) in cases {
+            let mut t = tunnel();
+            let actions = run(&mut t, inputs);
+            assert_eq!(t.reason(), Some(reason));
+            assert!(actions.contains(&Action::Wipe), "{reason:?}: {actions:?}");
+        }
+
+        // Backoff budget spent while the network is up: reconnect_exhausted.
+        let mut t = tunnel();
+        let mut now = Instant::now();
+        let mut actions = Vec::new();
+        for _ in 0..100 {
+            actions = t.step(Input::Failed(FailureClass::Transport), ctx(now));
+            if t.state() == TunnelState::Failed {
+                break;
+            }
+            assert!(
+                !actions.contains(&Action::Wipe),
+                "reconnecting keeps secrets"
+            );
+            now += Duration::from_secs(61);
+        }
+        assert_eq!(t.reason(), Some(FailReason::ReconnectExhausted));
+        assert!(actions.contains(&Action::Wipe), "{actions:?}");
+    }
+}
