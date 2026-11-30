@@ -20,6 +20,12 @@ pub use macos::{MacOs, open_utun};
 #[cfg(target_os = "macos")]
 pub mod macos_service;
 
+#[cfg(target_os = "macos")]
+pub mod codesign;
+
+#[cfg(unix)]
+pub mod child;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

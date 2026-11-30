@@ -8,6 +8,7 @@ pub mod engine;
 pub mod epoch;
 pub mod hub;
 pub mod journal;
+pub mod launcher;
 pub mod profiles;
 pub mod prompts;
 pub mod run;
