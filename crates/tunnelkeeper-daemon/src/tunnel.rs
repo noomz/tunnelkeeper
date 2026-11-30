@@ -15,10 +15,12 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ipnet::IpNet;
+use ipnet::Ipv6Net;
 use tokio::time::Instant;
 use tunnelkeeper_api::wire::{Engine, FailReason, TunnelId, TunnelInfo, TunnelState};
+use tunnelkeeper_profile::Ipv6Leak;
 
-use crate::admission::Shape;
+use crate::admission::{Shape, is_default, subtract};
 use crate::backoff::Backoff;
 use crate::engine::{FailureClass, Pushed};
 
@@ -37,6 +39,7 @@ pub struct ConnectSpec {
     pub dns_servers: Option<Vec<IpAddr>>,
     /// Profile `dns_domains`, joined with pushed split-DNS domains.
     pub dns_domains: Vec<String>,
+    pub ipv6_leak: Ipv6Leak,
 }
 
 impl ConnectSpec {
@@ -48,7 +51,7 @@ impl ConnectSpec {
     }
 }
 
-/// What the Daemon applies for a Tunnel. T20 adds the IPv6 blackhole and `dns_unused`.
+/// What the Daemon applies for a Tunnel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub shape: Shape,
@@ -57,6 +60,9 @@ pub struct Plan {
     pub gateway: Option<String>,
     /// Host pin target (§C.arch T18).
     pub gateway_addr: Option<IpAddr>,
+    /// IPv6 prefixes routed into the tun so IPv6 cannot leak past an
+    /// IPv4-only Full tunnel (V21).
+    pub blackhole: Vec<IpNet>,
 }
 
 impl Plan {
@@ -64,14 +70,42 @@ impl Plan {
         let routes = spec.routes.as_deref().unwrap_or(&pushed.routes);
         let mut domains = pushed.dns_domains;
         domains.extend(spec.dns_domains.iter().cloned());
+        let shape = Shape::new(routes, &spec.exclude, &domains);
+        let blackhole = ipv6_blackhole(spec, &shape, routes, pushed.gateway_addr);
         Self {
-            shape: Shape::new(routes, &spec.exclude, &domains),
+            shape,
             addresses: pushed.addresses,
             dns_servers: spec.dns_servers.clone().unwrap_or(pushed.dns_servers),
             gateway: pushed.gateway,
             gateway_addr: pushed.gateway_addr,
+            blackhole,
         }
     }
+}
+
+/// V21, §C.route T20: an IPv4-only Full tunnel (no `::/0` among its routes)
+/// routes `::/0` minus `exclude` into its tun, unless `ipv6_leak = "allow"`.
+/// Its own IPv6 routes are cut out too, so no prefix is added twice. An IPv6
+/// Gateway gets none: no host pin would keep the Engine's transport out.
+fn ipv6_blackhole(
+    spec: &ConnectSpec,
+    shape: &Shape,
+    routes: &[IpNet],
+    gateway: Option<IpAddr>,
+) -> Vec<IpNet> {
+    let v6_default = routes
+        .iter()
+        .any(|n| is_default(n) && matches!(n, IpNet::V6(_)));
+    if !shape.full || v6_default || spec.ipv6_leak == Ipv6Leak::Allow {
+        return Vec::new();
+    }
+    if let Some(gateway @ IpAddr::V6(_)) = gateway {
+        tracing::warn!(%gateway, "IPv6 Gateway: no IPv6 blackhole, IPv6 may leak");
+        return Vec::new();
+    }
+    let mut holes = spec.exclude.clone();
+    holes.extend(shape.routes.iter().filter(|n| matches!(n, IpNet::V6(_))));
+    subtract(&[IpNet::V6(Ipv6Net::default())], &holes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +396,7 @@ mod tests {
                 exclude: Vec::new(),
                 dns_servers: None,
                 dns_domains: Vec::new(),
+                ipv6_leak: Ipv6Leak::Block,
             },
         )
     }

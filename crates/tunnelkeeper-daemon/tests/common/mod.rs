@@ -18,6 +18,7 @@ use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_daemon::tunnels::Tunnels;
 use tunnelkeeper_platform::RouteVia;
 use tunnelkeeper_platform::fake::FakePlatform;
+use tunnelkeeper_profile::Ipv6Leak;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
@@ -198,6 +199,7 @@ pub fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> Connect
         exclude: Vec::new(),
         dns_servers: None,
         dns_domains: domains.iter().map(|d| (*d).into()).collect(),
+        ipv6_leak: Ipv6Leak::Block,
     }
 }
 

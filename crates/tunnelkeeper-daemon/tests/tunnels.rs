@@ -3,22 +3,26 @@
 //! Tests named per §V: V3 `no_retry_after_auth_failure`, V4
 //! `reconnect_only_on_transport_failure`, V18 `admission_rules`, V19
 //! `up_after_apply`, V23 `reconnect_holds_routes` (L0 half), V34
-//! `engine_crash_cleanup` (L0 half). V31 lives in `prompts.rs`.
+//! `engine_crash_cleanup` (L0 half). V31 lives in `prompts.rs`. T20: V21
+//! `ipv6_blackhole` (L0 half; L1 → T28), V22 `split_dns_unused`.
 #![forbid(unsafe_code)]
 
 mod common;
 
 use common::*;
 
+use std::net::IpAddr;
 use std::time::Duration;
 
+use ipnet::IpNet;
 use tunnelkeeper_api::error::ErrorCode;
-use tunnelkeeper_api::wire::{Engine, EngineState, Event, FailReason, TunnelState};
+use tunnelkeeper_api::wire::{Engine, EngineState, Event, FailReason, TunnelState, Warning};
 use tunnelkeeper_daemon::backoff::{BUDGET, Backoff};
 use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Report};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_platform::fake::{Op, default_uplink};
-use tunnelkeeper_platform::{DnsScope, Platform, PlatformError, Route, Uplink};
+use tunnelkeeper_platform::{DnsScope, Platform, PlatformError, Route, RouteVia, Uplink};
+use tunnelkeeper_profile::Ipv6Leak;
 
 #[tokio::test(start_paused = true)]
 async fn admission_rules() {
@@ -312,7 +316,9 @@ async fn split_dns_unsupported_skips_dns() {
         EngineEvent::Configured(pushed(&["10.0.0.0/8"], &["corp.example"])),
     )
     .await;
-    assert_eq!(h.info(&id).await.state, TunnelState::Up);
+    let info = h.info(&id).await;
+    assert_eq!(info.state, TunnelState::Up);
+    assert_eq!(info.warnings, [Warning::DnsUnused], "V22: servers unused");
     assert!(h.routes_into("10.0.0.0/8"));
     assert!(h.os.state().dns.is_empty());
     // Disconnect still leaves the OS clean.
@@ -326,6 +332,7 @@ async fn reconnect_holds_routes() {
     let id = h
         .up(spec("a", None, &[]), pushed(&["0.0.0.0/0"], &[]))
         .await;
+    assert!(h.routes_into("::/0"), "IPv6 blackhole applied");
     let applied = h.os.state();
     h.event(&id, EngineEvent::Failed(FailureClass::Transport))
         .await;
@@ -504,5 +511,219 @@ async fn gateway_pin_moves_on_network_change() {
             h.os.state().routes.iter().all(|r| r.dest.addr() != gw),
             "{addr:?}: no pin"
         );
+    }
+}
+
+/// IPv6 prefixes routed anywhere, as installed.
+fn v6_routes(h: &H) -> Vec<IpNet> {
+    h.os.state()
+        .routes
+        .into_iter()
+        .filter(|r| r.dest.addr().is_ipv6())
+        .map(|r| r.dest)
+        .collect()
+}
+
+/// How many installed IPv6 routes hold `addr`.
+fn v6_cover(h: &H, addr: &str) -> usize {
+    let addr: IpAddr = addr.parse().expect("ip");
+    v6_routes(h).iter().filter(|n| n.contains(&addr)).count()
+}
+
+/// V21 (L0 half; L1 → T28): an IPv4-only Full tunnel routes `::/0` minus
+/// `exclude` into its tun unless `ipv6_leak = "allow"`; Split Tunnels never
+/// touch IPv6 (§C.route T20).
+#[tokio::test(start_paused = true)]
+async fn ipv6_blackhole() {
+    // IPv4-only Full: ::/0 into the tun, held while reconnecting, reverted.
+    let h = H::new().await;
+    let id = h
+        .up(spec("a", None, &[]), pushed(&["0.0.0.0/0"], &[]))
+        .await;
+    assert!(h.routes_into("::/0"));
+    h.event(&id, EngineEvent::Failed(FailureClass::Transport))
+        .await;
+    assert!(h.routes_into("::/0"), "held while reconnecting");
+    h.tunnels.disconnect(&id).await.expect("disconnect");
+    assert!(h.os.is_clean());
+
+    // Blackhole cannot be added → never up (V19), the rest rolled back.
+    let mut h = H::new().await;
+    let id = h.connect(spec("a", None, &[])).await;
+    let tun = h.os.state().tuns.first().cloned().expect("tun");
+    let taken = Route {
+        dest: "::/0".parse().expect("net"),
+        via: RouteVia::Interface { iface: tun },
+    };
+    h.os.add_route(&taken).await.expect("pre-existing route");
+    h.drain();
+    h.event(&id, EngineEvent::Configured(pushed(&["0.0.0.0/0"], &[])))
+        .await;
+    let ups = h
+        .drain()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Tunnel(t) if t.state == TunnelState::Up))
+        .count();
+    assert_eq!(ups, 0);
+    assert_eq!(h.info(&id).await.state, TunnelState::Failed);
+    assert!(
+        h.os.is_clean(),
+        "rolled back; the tun took the taken route with it"
+    );
+
+    // ipv6_leak = "allow": no IPv6 route.
+    let h = H::new().await;
+    let allow = ConnectSpec {
+        ipv6_leak: Ipv6Leak::Allow,
+        ..spec("a", None, &[])
+    };
+    h.up(allow, pushed(&["0.0.0.0/0"], &[])).await;
+    assert!(v6_routes(&h).is_empty());
+
+    // Split: no IPv6 route, also with an IPv6 exclude.
+    let h = H::new().await;
+    let split = ConnectSpec {
+        exclude: nets(&["fd00::/8"]),
+        ..spec("a", None, &[])
+    };
+    h.up(split, pushed(&["10.0.0.0/8"], &["corp.example"]))
+        .await;
+    assert!(v6_routes(&h).is_empty());
+
+    // Dual-stack Full (pushed ::/0): the pushed route only, no second one.
+    let h = H::new().await;
+    h.up(spec("a", None, &[]), pushed(&["0.0.0.0/0", "::/0"], &[]))
+        .await;
+    assert_eq!(v6_routes(&h), nets(&["::/0"]));
+
+    // Exclude cuts the blackhole: excluded IPv6 stays reachable, rest covered once.
+    let h = H::new().await;
+    let lan = ConnectSpec {
+        exclude: nets(&["fd00::/8"]),
+        ..spec("a", None, &[])
+    };
+    h.up(lan, pushed(&["0.0.0.0/0"], &[])).await;
+    assert_eq!(v6_cover(&h, "fd00::1"), 0);
+    for addr in ["::1", "2001:db8::1", "fc00::1", "ffff::1"] {
+        assert_eq!(v6_cover(&h, addr), 1, "{addr}");
+    }
+
+    // The Tunnel's own IPv6 routes are not added twice.
+    let h = H::new().await;
+    h.up(
+        spec("a", None, &[]),
+        pushed(&["0.0.0.0/0", "fd00::/8"], &[]),
+    )
+    .await;
+    for addr in ["::1", "fd00::1", "ffff::1"] {
+        assert_eq!(v6_cover(&h, addr), 1, "{addr}");
+    }
+
+    // IPv6 Gateway: no pin possible, so no blackhole (Engine transport stays out).
+    let h = H::new().await;
+    let mut p = pushed(&["0.0.0.0/0"], &[]);
+    p.gateway_addr = Some("2001:db8::10".parse().expect("ip"));
+    h.up(spec("a", None, &[]), p).await;
+    assert!(v6_routes(&h).is_empty());
+}
+
+/// V22: a Split Tunnel with DNS servers but no match-domains installs no
+/// DNS and carries `dns_unused` from its `up` event on; no servers, or
+/// Full, never warns (§C.route T20).
+#[tokio::test(start_paused = true)]
+async fn split_dns_unused() {
+    let mut h = H::new().await;
+    let id = h.connect(spec("a", None, &[])).await;
+    h.drain();
+    h.event(&id, EngineEvent::Configured(pushed(&["10.0.0.0/8"], &[])))
+        .await;
+    let up = h
+        .drain()
+        .into_iter()
+        .find_map(|e| match e {
+            Event::Tunnel(t) if t.state == TunnelState::Up => Some(t),
+            _ => None,
+        })
+        .expect("up event");
+    assert_eq!(up.warnings, [Warning::DnsUnused]);
+    assert!(h.os.state().dns.is_empty());
+
+    // Held while reconnecting; a push with domains installs DNS and clears it.
+    h.event(&id, EngineEvent::Failed(FailureClass::Transport))
+        .await;
+    assert_eq!(h.info(&id).await.warnings, [Warning::DnsUnused]);
+    wait(2.1).await;
+    h.event(
+        &id,
+        EngineEvent::Configured(pushed(&["10.0.0.0/8"], &["corp.example"])),
+    )
+    .await;
+    let info = h.info(&id).await;
+    assert_eq!(info.state, TunnelState::Up);
+    assert!(info.warnings.is_empty());
+    assert_eq!(h.os.state().dns.len(), 1);
+
+    // Failed: reverted, warning gone with the plan.
+    let h = H::new().await;
+    let id = h
+        .up(spec("a", None, &[]), pushed(&["10.0.0.0/8"], &[]))
+        .await;
+    h.event(&id, EngineEvent::Failed(FailureClass::Auth)).await;
+    assert!(h.info(&id).await.warnings.is_empty());
+    assert!(h.os.is_clean());
+
+    // No servers: nothing unused. Full: DNS primary, never unused.
+    let h = H::new().await;
+    let mut none = pushed(&["10.0.0.0/8"], &[]);
+    none.dns_servers.clear();
+    let b = h.up(spec("b", None, &[]), none).await;
+    assert!(h.info(&b).await.warnings.is_empty());
+    let c = h
+        .up(spec("c", None, &[]), pushed(&["0.0.0.0/0"], &[]))
+        .await;
+    assert!(h.info(&c).await.warnings.is_empty());
+    assert_eq!(h.os.state().dns.len(), 1);
+}
+
+/// §C.arch T20: Tunnels on one Gateway share its host pin; a network change
+/// moves it once; it goes only with the last of them.
+#[tokio::test(start_paused = true)]
+async fn gateway_pin_shared() {
+    let gw: IpAddr = "203.0.113.10".parse().expect("ip");
+    let pin = |up: &Uplink| Route::gateway_pin(gw, up);
+    let on_gw = |routes: &[&str]| {
+        let mut p = pushed(routes, &[]);
+        p.gateway_addr = Some(gw);
+        p
+    };
+    let wifi = Uplink {
+        iface: "en1".into(),
+        gateway: "198.51.100.1".parse().expect("ip"),
+    };
+    for full_first in [true, false] {
+        let h = H::new().await;
+        let a = h.up(spec("a", None, &[]), on_gw(&["0.0.0.0/0"])).await;
+        let b = h
+            .up(spec("b", None, &["corp.example"]), on_gw(&["10.1.0.0/16"]))
+            .await;
+        assert!(h.os.state().routes.contains(&pin(&default_uplink())));
+
+        h.os.set_uplink(Some(wifi.clone()));
+        wait(0.01).await;
+        let routes = h.os.state().routes;
+        assert!(routes.contains(&pin(&wifi)), "{routes:#?}");
+        assert!(!routes.contains(&pin(&default_uplink())));
+        for id in [&a, &b] {
+            assert_eq!(h.info(id).await.state, TunnelState::Up);
+        }
+
+        let (first, last) = if full_first { (a, b) } else { (b, a) };
+        h.tunnels.disconnect(&first).await.expect("disconnect");
+        assert!(
+            h.os.state().routes.contains(&pin(&wifi)),
+            "pin stays for the other Tunnel"
+        );
+        h.tunnels.disconnect(&last).await.expect("disconnect");
+        assert!(h.os.is_clean(), "last user removes the pin");
     }
 }
