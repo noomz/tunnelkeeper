@@ -25,6 +25,9 @@ const U32: i64 = u32::MAX as i64;
 /// openvpn reads config lines into a 256-byte buffer and splits longer
 /// ones; the tail would be parsed as a new line we never checked.
 const MAX_LINE: usize = 255;
+/// Access Server writes the user into comments; a Profile holds no
+/// username (V15).
+const USER_MARKERS: &[&str] = &["OVPN_ACCESS_SERVER_USERNAME", "OVPN_ACCESS_SERVER_PROFILE"];
 
 pub(crate) fn read(t: &Table, errs: &mut Errors) -> Option<Openvpn> {
     let mut f = Fields::new(PATH, t);
@@ -94,6 +97,14 @@ pub(crate) fn check_config(path: &str, config: &str, errs: &mut Errors) -> Vec<R
                 b.body.push('\n');
                 block = Some(b);
             }
+            continue;
+        }
+        let upper = line.to_ascii_uppercase();
+        if let Some(marker) = USER_MARKERS.iter().find(|m| upper.contains(*m)) {
+            errs.add(
+                at,
+                format!("`{marker}` names a user; a Profile holds no username"),
+            );
             continue;
         }
         if line.is_empty() || line.starts_with(['#', ';']) {
