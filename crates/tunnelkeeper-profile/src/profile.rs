@@ -188,9 +188,14 @@ pub(crate) fn validate(text: &str) -> Result<Profile, Vec<Invalid>> {
 }
 
 fn parse_error(text: &str, e: &toml::de::Error) -> Invalid {
-    let line = e
-        .span()
-        .map(|span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+    let line = e.span().map(|span| {
+        let end = span.start.min(text.len());
+        text.as_bytes()[..end]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count()
+            + 1
+    });
     let path = line.map_or_else(|| "toml".to_owned(), |n| format!("line {n}"));
     Invalid::new(path, e.message().trim())
 }

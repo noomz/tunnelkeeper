@@ -116,6 +116,36 @@ fn profile_validation_rejects() {
     has(&e, &at(21), "`tap` not allowed");
     has(&e, &at(22), "not in the directive allowlist");
     assert_eq!(e.len(), 13, "{e:#?}");
+
+    // A block must end where openvpn ends it (a line starting with the
+    // close tag), or directives hide inside what we take for PEM.
+    let escape = [
+        "setenv FORWARD_COMPATIBLE 1",
+        "remote h",
+        "<ca>",
+        "-----BEGIN CERTIFICATE-----",
+        "</ca>x", // 5
+        "up /bin/sh",
+        "script-security 2",
+        "</ca>", // 8
+    ]
+    .join("\n");
+    let e = errs(&openvpn_toml(&escape));
+    has(&e, &at(5), "text after `</ca>`");
+    has(&e, &at(6), "runs a program as root");
+    has(&e, &at(7), "scripts are never allowed");
+    has(&e, &at(8), "closes no block");
+    assert_eq!(e.len(), 4, "{e:#?}");
+    let e = errs(&openvpn_toml(
+        "remote h\n<ca>\n-----BEGIN CERTIFICATE-----\nx</ca>\nup x\n</ca>",
+    ));
+    has(&e, &at(4), "`<` inside `<ca>`");
+    assert_eq!(e.len(), 1, "{e:#?}");
+
+    // openvpn splits long lines: the tail would be a fresh, unchecked line.
+    let long = format!("remote h\nsetenv X {}up", "a".repeat(250));
+    let e = errs(&openvpn_toml(&long));
+    has(&e, &at(2), "longer than 255 bytes");
 }
 
 #[test]
@@ -341,6 +371,8 @@ fn ovpn_structure() {
         "u0007\"\n"
     ));
     has(&e, "openvpn.config:1", "control character");
+    let e = errs(&openvpn_toml("remote h\nverb 3 é"));
+    has(&e, "openvpn.config:2", "non-ASCII");
 }
 
 #[test]

@@ -22,6 +22,9 @@ const PROTOS: &[&str] = &[
     "tcp6-client",
 ];
 const U32: i64 = u32::MAX as i64;
+/// openvpn reads config lines into a 256-byte buffer and splits longer
+/// ones; the tail would be parsed as a new line we never checked.
+const MAX_LINE: usize = 255;
 
 pub(crate) fn read(t: &Table, errs: &mut Errors) -> Option<Openvpn> {
     let mut f = Fields::new(PATH, t);
@@ -49,18 +52,43 @@ pub(crate) fn check_config(path: &str, config: &str, errs: &mut Errors) -> Vec<R
     let mut block: Option<Block> = None;
     for (i, line) in config.lines().enumerate() {
         let at = format!("{path}:{}", i + 1);
+        // Read lines exactly as openvpn will: ASCII only (so trimming agrees
+        // with C isspace), no line openvpn would split.
+        if line.len() > MAX_LINE {
+            errs.add(
+                at,
+                format!("line longer than {MAX_LINE} bytes; openvpn would split it"),
+            );
+            continue;
+        }
         if let Some(c) = line.chars().find(|c| c.is_control() && *c != '\t') {
             errs.add(at, format!("control character {c:?}"));
             continue;
         }
-        let line = line.trim();
+        if let Some(c) = line.chars().find(|c| !c.is_ascii()) {
+            errs.add(
+                at,
+                format!("non-ASCII character {c:?}; the config is ASCII text"),
+            );
+            continue;
+        }
+        let line = line.trim_ascii();
         if let Some(mut b) = block.take() {
-            if line.strip_prefix("</").and_then(|r| r.strip_suffix('>')) == Some(b.name.as_str()) {
+            // openvpn ends a block at a line that starts with the close tag
+            // and drops the rest of it: text there would hide what follows.
+            let close = format!("</{}>", b.name);
+            if let Some(rest) = line.strip_prefix(close.as_str()) {
+                if !rest.is_empty() {
+                    errs.add(at, format!("text after `{close}`"));
+                }
                 if b.allowed
                     && let Err(m) = check_block(&b.name, &b.body)
                 {
                     errs.add(format!("{path}:{}", b.line), m);
                 }
+            } else if line.contains('<') {
+                errs.add(at, format!("`<` inside `<{}>`", b.name));
+                block = Some(b);
             } else {
                 b.body.push_str(line);
                 b.body.push('\n');
