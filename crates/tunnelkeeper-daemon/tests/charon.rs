@@ -2,11 +2,13 @@
 //! standing in for charon. Tests per §V: V16 `ipsec_exact_proposals` (L0
 //! VICI fake), V34 `engine_crash_cleanup` (charon half: one report for all
 //! its Tunnels), V5/V2 `charon_conf_and_secrets` (L0 half; L1 → T28).
+//! B13: `failed_initiate_ends_attempt`; `reconnect_reuses_secrets` runs the
+//! real driver + adapter through a transport failure (V23, §C.secret).
 #![forbid(unsafe_code)]
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -31,6 +33,9 @@ struct Seen {
     pids: Vec<u32>,
     envs: Vec<Vec<(OsString, OsString)>>,
     push: Option<mpsc::UnboundedSender<Packet>>,
+    /// Per `initiate`, in order: events sent before the answer, and success.
+    /// None left: success at once.
+    initiates: VecDeque<(Vec<Packet>, bool)>,
 }
 
 /// Binds the VICI socket the adapter waits for and runs /bin/sleep.
@@ -58,32 +63,90 @@ impl Spawner for FakeCharon {
     }
 }
 
-/// Confirms registrations, answers every command `success = yes`, records
-/// them, and sends the events the test pushes.
+/// The first connection (the adapter's main one) gets the pushed events.
 async fn serve(
     listener: tokio::net::UnixListener,
     seen: Arc<Mutex<Seen>>,
-    mut push: mpsc::UnboundedReceiver<Packet>,
+    push: mpsc::UnboundedReceiver<Packet>,
 ) {
-    let Ok((stream, _)) = listener.accept().await else {
-        return;
-    };
+    let mut push = Some(push);
+    while let Ok((stream, _)) = listener.accept().await {
+        tokio::spawn(connection(stream, seen.clone(), push.take()));
+    }
+}
+
+async fn pushed_event(push: &mut Option<mpsc::UnboundedReceiver<Packet>>) -> Option<Packet> {
+    match push {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Confirms registrations, answers commands (`initiate` per script, the
+/// rest `success = yes`), records them, sends pushed events.
+async fn connection(
+    stream: tokio::net::UnixStream,
+    seen: Arc<Mutex<Seen>>,
+    mut push: Option<mpsc::UnboundedReceiver<Packet>>,
+) {
     let (mut r, mut w) = stream.into_split();
     loop {
         let out = tokio::select! {
             p = read_packet(&mut r) => match p {
-                Ok(Some(Packet::Register(_))) => Packet::Confirm,
+                Ok(Some(Packet::Register(_))) => vec![Packet::Confirm],
                 Ok(Some(Packet::Request(name, msg))) => {
-                    seen.lock().unwrap().requests.push((name, msg));
-                    Packet::Response(Message::new().kv("success", "yes"))
+                    let mut seen = seen.lock().unwrap();
+                    let (mut out, ok) = match name.as_str() {
+                        "initiate" => seen.initiates.pop_front().unwrap_or((Vec::new(), true)),
+                        _ => (Vec::new(), true),
+                    };
+                    seen.requests.push((name, msg));
+                    let success = if ok { "yes" } else { "no" };
+                    out.push(Packet::Response(Message::new().kv("success", success)));
+                    out
                 }
                 _ => return,
             },
-            Some(ev) = push.recv() => ev,
+            Some(ev) = pushed_event(&mut push) => vec![ev],
         };
-        if w.write_all(&out.encode().unwrap()).await.is_err() {
-            return;
+        for p in out {
+            if w.write_all(&p.encode().unwrap()).await.is_err() {
+                return;
+            }
         }
+    }
+}
+
+/// The test's side of the fake charon: what it was asked, what to send.
+struct Vici(Arc<Mutex<Seen>>);
+
+impl Vici {
+    fn requests(&self, name: &str) -> Vec<Message> {
+        let seen = self.0.lock().unwrap();
+        seen.requests
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, m)| m.clone())
+            .collect()
+    }
+
+    async fn wait_for(&self, name: &str, n: usize) {
+        for _ in 0..500 {
+            if self.requests(name).len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no {n}× {name}: {:?}", self.0.lock().unwrap().requests);
+    }
+
+    fn push(&self, name: &str, msg: Message) {
+        let seen = self.0.lock().unwrap();
+        seen.push
+            .as_ref()
+            .expect("charon running")
+            .send(Packet::Event(name.into(), msg))
+            .unwrap();
     }
 }
 
@@ -145,31 +208,15 @@ impl T {
     }
 
     fn requests(&self, name: &str) -> Vec<Message> {
-        let seen = self.seen.lock().unwrap();
-        seen.requests
-            .iter()
-            .filter(|(n, _)| n == name)
-            .map(|(_, m)| m.clone())
-            .collect()
+        Vici(self.seen.clone()).requests(name)
     }
 
     async fn wait_for(&self, name: &str, n: usize) {
-        for _ in 0..500 {
-            if self.requests(name).len() >= n {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("no {n}× {name}: {:?}", self.seen.lock().unwrap().requests);
+        Vici(self.seen.clone()).wait_for(name, n).await;
     }
 
     fn push(&self, name: &str, msg: Message) {
-        let seen = self.seen.lock().unwrap();
-        seen.push
-            .as_ref()
-            .expect("charon running")
-            .send(Packet::Event(name.into(), msg))
-            .unwrap();
+        Vici(self.seen.clone()).push(name, msg);
     }
 
     /// Start, answer both prompts, wait for `initiate`.
@@ -428,4 +475,163 @@ async fn lazy_start_stop() {
     let b = TunnelId::new(1, 2);
     t.connect(&b, &ipsec_spec("b", None)).await;
     assert_eq!(t.seen.lock().unwrap().pids.len(), 2, "fresh charon");
+}
+
+/// B13: charon raises no alert when the Gateway rejects the XAuth password;
+/// the initiate's own result, classified by what came before it, ends the
+/// attempt instead of leaving the Tunnel `connecting`.
+#[tokio::test]
+async fn failed_initiate_ends_attempt() {
+    let cases = [
+        (
+            "log",
+            Message::new().kv("msg", "XAuth authentication of 'alice' (myself) failed"),
+            FailureClass::Auth,
+        ),
+        (
+            "alert",
+            Message::new().kv("type", "peer-init-unreachable"),
+            FailureClass::Transport,
+        ),
+        (
+            "log",
+            Message::new().kv("msg", "unrelated"),
+            FailureClass::Unclassified,
+        ),
+    ];
+    for (name, body, class) in cases {
+        let mut t = T::new();
+        let id = TunnelId::new(1, 1);
+        let conn = charon::conn_name(&id);
+        let ev = match name {
+            "alert" => body.section("ike-sa", Message::new().section(&conn, Message::new())),
+            _ => body.kv("ikesa-name", &conn),
+        };
+        t.seen
+            .lock()
+            .unwrap()
+            .initiates
+            .push_back((vec![Packet::Event(name.into(), ev)], false));
+        t.connect(&id, &ipsec_spec("a", None)).await;
+        assert_eq!(t.event(&id).await, EngineEvent::Failed(class), "{name}");
+        t.quiet().await;
+    }
+
+    // Another Tunnel's log line says nothing about this one.
+    let other = Message::new()
+        .kv("ikesa-name", "tunnelkeeper-t9-9")
+        .kv("msg", "XAuth authentication of 'bob' (myself) failed");
+    assert_eq!(
+        charon::initiate_class("tunnelkeeper-t1-1", "log", &other),
+        None
+    );
+}
+
+/// The real driver with the charon adapter: a transport failure keeps the
+/// routes (V23), the retry answers both prompts from the Tunnel's stored
+/// secrets (no prompt event) on a fresh charon, and the Tunnel is up again.
+#[tokio::test]
+async fn reconnect_reuses_secrets() {
+    use tunnelkeeper_api::wire::{DaemonMsg, Event, TunnelState};
+    use tunnelkeeper_daemon::engine::EngineSet;
+    use tunnelkeeper_daemon::hub::Hub;
+    use tunnelkeeper_daemon::journal::Journal;
+    use tunnelkeeper_daemon::tunnels::Tunnels;
+    use tunnelkeeper_platform::fake::FakePlatform;
+
+    let dir = tempfile::tempdir().unwrap();
+    let os = FakePlatform::new();
+    let (journal, _) = Journal::open(&dir.path().join("journal"), &os)
+        .await
+        .unwrap();
+    let hub = Arc::new(Hub::new(1));
+    let (events_tx, mut events) = mpsc::channel(4096);
+    let conn = hub
+        .attach(0, events_tx, tokio::spawn(async {}).abort_handle())
+        .unwrap();
+    let config = Config::new(dir.path());
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let fake = FakeCharon {
+        vici: config.vici_path(),
+        seen: seen.clone(),
+    };
+    let (reports_tx, reports) = mpsc::unbounded_channel();
+    let charon = Charon::spawn(Arc::new(fake), config, reports_tx.clone());
+    let tunnels = Tunnels::new(
+        os.clone(),
+        EngineSet::new(charon, reports_tx),
+        hub.clone(),
+        journal,
+        || 0.0,
+    )
+    .await;
+    tokio::spawn(tunnels.clone().run(reports));
+    let t = Vici(seen.clone());
+
+    let id = tunnels.connect(ipsec_spec("a", None), conn).await.unwrap();
+    let state = |want: TunnelState| {
+        let tunnels = tunnels.clone();
+        let id = id.clone();
+        async move {
+            for _ in 0..1000 {
+                let info = tunnels.info(&id).await.unwrap();
+                if info.state == want {
+                    return info;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("never {want:?}: {:?}", tunnels.info(&id).await);
+        }
+    };
+    for answer in [
+        values(&[("psk", PSK)]),
+        values(&[("username", "alice"), ("password", PASSWORD)]),
+    ] {
+        let info = state(TunnelState::NeedsInput).await;
+        let prompt = info.prompt.expect("prompt open");
+        tunnels.answer(conn, &prompt, answer).await.unwrap();
+    }
+    t.wait_for("initiate", 1).await;
+    let cname = charon::conn_name(&id);
+    let children = Message::new().section(
+        "c-1",
+        Message::new()
+            .kv("uniqueid", "1")
+            .list("remote-ts", ["10.1.0.0/16"]),
+    );
+    t.push("ike-updown", ike_sa(&cname, true, None));
+    t.push("child-updown", ike_sa(&cname, true, Some(children.clone())));
+    state(TunnelState::Up).await;
+    let routed = |os: &FakePlatform| {
+        let net: IpNet = "10.1.0.0/16".parse().unwrap();
+        os.state().routes.iter().any(|r| r.dest == net)
+    };
+    assert!(routed(&os));
+    while events.try_recv().is_ok() {}
+
+    // Gateway gone: reconnecting, routes held, charon stopped with its last session.
+    t.push("ike-updown", ike_sa(&cname, false, None));
+    state(TunnelState::Reconnecting).await;
+    assert!(routed(&os), "V23");
+
+    // Retry after the 2 s backoff: stored answers, no prompt, fresh charon.
+    t.wait_for("initiate", 2).await;
+    assert_eq!(seen.lock().unwrap().pids.len(), 2);
+    let shared = t.requests("load-shared");
+    assert_eq!(shared.len(), 4);
+    assert_eq!(shared[2].str("data"), Some(PSK));
+    assert_eq!(shared[3].str("data"), Some(PASSWORD));
+    assert_eq!(shared[3].strs("owners"), ["alice"]);
+    t.push("ike-updown", ike_sa(&cname, true, None));
+    t.push("child-updown", ike_sa(&cname, true, Some(children)));
+    state(TunnelState::Up).await;
+    while let Ok(msg) = events.try_recv() {
+        if let DaemonMsg::Event(frame) = msg {
+            assert!(
+                !matches!(frame.event, Event::Prompt(_)),
+                "{:?}",
+                frame.event
+            );
+        }
+    }
 }
