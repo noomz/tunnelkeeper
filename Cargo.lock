@@ -4126,6 +4126,10 @@ dependencies = [
 [[package]]
 name = "tunnelkeeper-profile"
 version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "toml 1.2.1+spec-1.1.0",
+]
 
 [[package]]
 name = "typeid"
