@@ -219,7 +219,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T19 | x | Linux platform impl: tun, netlink routes, resolved D-Bus per link (`~.`, match-domains), resolvconf/resolv.conf fallback, NM unmanaged | V2,I.os |
 | T20 | x | Routing/DNS semantics: effective routes, full vs split, IPv6 blackhole, `dns_unused`, hold during reconnect | V19,V21,V22,V23 |
 | T21 | x | `engines/`: `engines.lock`, `build.sh` + patches for strongSwan, openvpn2, openconnect, OpenSSL + static deps; `engines` workflow, hashed bundle, no-`.so` check, licence fragment | V13,I.ci |
-| T22 | . | Engine launcher: locate relative to own exe, signature check, spawn as child, crash detection | V12,V34 |
+| T22 | x | Engine launcher: locate relative to own exe, signature check, spawn as child, crash detection | V12,V34 |
 | T23 | . | charon adapter: per-start `strongswan.conf` + `STRONGSWAN_CONF`, lazy start/stop, VICI load-conn/load-shared, VIP/DNS from events, traffic-selector check | V2,V5,V16,V20,V34,I.engine |
 | T24 | . | openvpn2 adapter: mgmt socket, `-noexec`, push data, auth via mgmt, key via external-key/fd, priv drop | V2,V5,I.engine |
 | T25 | . | openconnect adapter: `--authenticate` → cookie → `--cookie-on-stdin`, `--passwd-on-stdin`, cert fd, `-U`, `engine-hook` + `hip-report` subcommands, GP gateway report | V2,V5,I.engine |
