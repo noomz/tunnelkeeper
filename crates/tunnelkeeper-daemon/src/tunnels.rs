@@ -22,12 +22,12 @@ use tunnelkeeper_platform::{
 };
 
 use crate::admission::{self, Refusal, Shape};
-use crate::engine::{EngineEvent, Engines, FailureClass, PromptRequest, Report};
+use crate::engine::{self, EngineEvent, Engines, FailureClass, PromptRequest, Report};
 use crate::hub::Hub;
 use crate::journal::{Entry, Journal, JournalError};
 use crate::prompts::{self, Broker};
 use crate::secrets::{Reuse, Secrets};
-use crate::tunnel::{Action, ConnectSpec, Ctx, Input, Plan, Tunnel};
+use crate::tunnel::{Action, ConnectSpec, Ctx, Input, Plan, Tunnel, outside_policy};
 
 type JitterFn = Box<dyn FnMut() -> f64 + Send>;
 
@@ -188,12 +188,15 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 reason: "replaced".into(),
             });
         }
+        if engine_busy(st, &spec) {
+            return Err(ApiError::new(ErrorCode::EngineBusy));
+        }
         if let Some(shape) = spec.shape() {
             admission::admit(&shape, live_shapes(st, None)).map_err(refused)?;
         }
         st.next += 1;
         let id = TunnelId::new(self.hub.epoch(), st.next);
-        let tun = st.journal.create_tun(&self.platform).await;
+        let made = st.journal.create_tun(&self.platform).await;
         let mut slot = Slot {
             tunnel: Tunnel::new(id.clone(), spec),
             tun: None,
@@ -204,9 +207,20 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             requested_by: Some(conn),
             secrets: Secrets::default(),
         };
-        match tun {
+        let tun = match made {
             Ok((name, entry)) => {
                 slot.tun = Some((name.clone(), entry));
+                if engine::daemon_holds_tun(slot.tunnel.spec.engine) {
+                    let held = self.platform.hold_tun(&name).await;
+                    held.map(|()| name).map_err(|e| e.to_string())
+                } else {
+                    Ok(name)
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        match tun {
+            Ok(name) => {
                 self.hub.publish(Event::Tunnel(slot.tunnel.info()));
                 let spec = slot.tunnel.spec.clone();
                 st.slots.insert(id.clone(), slot);
@@ -393,12 +407,28 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                     EngineEvent::Resumed => Input::Resumed,
                     EngineEvent::Failed(class) => Input::Failed(class),
                     EngineEvent::Configured(pushed) => {
+                        let selectors = pushed.selectors.clone();
                         let plan = Plan::new(&st.slots[&id].tunnel.spec, pushed);
-                        match admission::admit(&plan.shape, live_shapes(st, Some(&id))) {
-                            Ok(()) => Input::Configured(plan),
-                            Err(refusal) => {
-                                tracing::warn!(tunnel = %id.0, ?refusal, "pushed routes refused");
-                                Input::Refused
+                        let outside = selectors
+                            .as_deref()
+                            .map(|s| outside_policy(&plan.shape.routes, s))
+                            .unwrap_or_default();
+                        if !outside.is_empty() {
+                            // V20, §C.route: named in the log, the event carries the reason.
+                            tracing::warn!(
+                                tunnel = %id.0,
+                                ?outside,
+                                selectors = ?selectors.unwrap_or_default(),
+                                "effective routes outside negotiated traffic selectors"
+                            );
+                            Input::OutsidePolicy
+                        } else {
+                            match admission::admit(&plan.shape, live_shapes(st, Some(&id))) {
+                                Ok(()) => Input::Configured(plan),
+                                Err(refusal) => {
+                                    tracing::warn!(tunnel = %id.0, ?refusal, "pushed routes refused");
+                                    Input::Refused
+                                }
                             }
                         }
                     }
@@ -761,6 +791,22 @@ fn live_shapes<'a>(st: &'a State, except: Option<&'a TunnelId>) -> impl Iterator
         .values()
         .filter(move |slot| slot.tunnel.is_live() && Some(&slot.tunnel.id) != except)
         .filter_map(|slot| slot.tunnel.shape())
+}
+
+/// One charon holds one credential set: IPsec Tunnels coexist only when each
+/// has its own `remote_id`, which owns its secrets (§C.arch T23, D3).
+fn engine_busy(st: &State, spec: &ConnectSpec) -> bool {
+    let Some(new) = &spec.ipsec else {
+        return false;
+    };
+    st.slots
+        .values()
+        .filter(|slot| slot.tunnel.is_live())
+        .filter_map(|slot| slot.tunnel.spec.ipsec.as_ref())
+        .any(|live| match (&new.remote_id, &live.remote_id) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        })
 }
 
 fn refused(refusal: Refusal) -> ApiError {

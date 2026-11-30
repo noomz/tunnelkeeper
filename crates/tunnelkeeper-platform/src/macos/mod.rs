@@ -8,8 +8,9 @@ mod route;
 mod sockaddr;
 mod utun;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ipnet::IpNet;
@@ -29,6 +30,8 @@ pub struct MacOs {
 pub(crate) struct Shared {
     /// utun names handed out and not yet destroyed.
     reserved: Mutex<BTreeSet<String>>,
+    /// utuns the Daemon holds open itself (`hold_tun`): each lives while its fd does.
+    held: Mutex<BTreeMap<String, OwnedFd>>,
     /// Last uplink chosen, for the sticky choice.
     uplink: Mutex<Option<Uplink>>,
     changes: watch::Sender<u64>,
@@ -97,6 +100,7 @@ impl MacOs {
     pub fn new() -> Self {
         let shared = Arc::new(Shared {
             reserved: Mutex::new(BTreeSet::new()),
+            held: Mutex::new(BTreeMap::new()),
             uplink: Mutex::new(None),
             changes: watch::channel(0).0,
         });
@@ -125,8 +129,19 @@ impl Platform for MacOs {
         Ok(name)
     }
 
-    /// Releases the name. The utun itself dies with the Engine's fd.
+    async fn hold_tun(&self, name: &str) -> Result<()> {
+        if !lock(&self.shared.reserved).contains(name) {
+            return Err(PlatformError::NoSuchInterface(name.to_owned()));
+        }
+        let fd = utun::open_utun(name).map_err(|e| os("utun", &e))?;
+        lock(&self.shared.held).insert(name.to_owned(), fd);
+        Ok(())
+    }
+
+    /// Releases the name. The utun itself dies with the fd holding it: the
+    /// Engine's, or ours after `hold_tun`.
     async fn destroy_tun(&self, name: &str) -> Result<()> {
+        lock(&self.shared.held).remove(name);
         lock(&self.shared.reserved).remove(name);
         Ok(())
     }

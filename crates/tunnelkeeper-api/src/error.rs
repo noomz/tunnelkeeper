@@ -61,10 +61,13 @@ pub enum ErrorCode {
     TooManyClients,
     /// The Profile store's disk failed (full, read-only); `detail` = I/O kind.
     StoreFailed,
+    /// An IPsec Tunnel cannot share charon's one credential set with the
+    /// live ones: every IPsec Tunnel needs its own `remote_id` (§C.arch T23).
+    EngineBusy,
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::UnsupportedVersion,
         Self::ProfileBusy,
         Self::FullTunnelActive,
@@ -82,6 +85,7 @@ impl ErrorCode {
         Self::AnswerInvalid,
         Self::TooManyClients,
         Self::StoreFailed,
+        Self::EngineBusy,
     ];
 
     /// Wire name.
@@ -104,6 +108,7 @@ impl ErrorCode {
             Self::AnswerInvalid => "answer_invalid",
             Self::TooManyClients => "too_many_clients",
             Self::StoreFailed => "store_failed",
+            Self::EngineBusy => "engine_busy",
         }
     }
 }

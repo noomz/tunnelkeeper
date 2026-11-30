@@ -1,0 +1,276 @@
+From: tunnelkeeper
+Subject: vici: request DNS attributes and report them on the IKE_SA
+
+charon applies DNS only through handler plugins (resolve, osx-attr) that
+write the system resolver. tunnelkeeper builds none of them: its Daemon
+applies DNS itself (SPEC V2) and needs the servers and split-DNS domains the
+Gateway pushed. This registers an attribute handler in the vici plugin that
+requests INTERNAL_IP4_DNS / INTERNAL_IP6_DNS (per virtual IP family),
+INTERNAL_DNS_DOMAIN (IKEv2, RFC 8598) or UNITY_DEF_DOMAIN /
+UNITY_SPLITDNS_NAME (IKEv1), accepts them and applies nothing. list-sas and
+the ike-updown / child-updown events list them under "dns" and
+"dns-domains" (printable ASCII domain values only).
+
+diff -ruN a/src/libcharon/plugins/vici/vici_plugin.c b/src/libcharon/plugins/vici/vici_plugin.c
+--- a/src/libcharon/plugins/vici/vici_plugin.c	2026-12-01 00:02:05.417173705 +0700
++++ b/src/libcharon/plugins/vici/vici_plugin.c	2026-12-01 00:02:05.976566883 +0700
+@@ -101,8 +101,126 @@
+ 	 * Generic debug logger
+ 	 */
+ 	vici_logger_t *logger;
++
++	/**
++	 * tunnelkeeper: DNS attributes requested from the peer
++	 */
++	attribute_handler_t dns;
+ };
+ 
++/**
++ * tunnelkeeper: DNS servers and domains are requested and recorded on the
++ * IKE_SA but applied by nobody: the client reads them via list-sas and the
++ * ike/child-updown events and applies them itself.
++ */
++static bool is_dns_attribute(configuration_attribute_type_t type)
++{
++	switch (type)
++	{
++		case INTERNAL_IP4_DNS:
++		case INTERNAL_IP6_DNS:
++		case INTERNAL_DNS_DOMAIN:
++		case UNITY_DEF_DOMAIN:
++		case UNITY_SPLITDNS_NAME:
++			return TRUE;
++		default:
++			return FALSE;
++	}
++}
++
++METHOD(attribute_handler_t, dns_handle, bool,
++	attribute_handler_t *this, ike_sa_t *ike_sa,
++	configuration_attribute_type_t type, chunk_t data)
++{
++	return is_dns_attribute(type);
++}
++
++METHOD(attribute_handler_t, dns_release, void,
++	attribute_handler_t *this, ike_sa_t *ike_sa,
++	configuration_attribute_type_t type, chunk_t data)
++{
++}
++
++/**
++ * Enumerator over the DNS attribute types to request
++ */
++typedef struct {
++	enumerator_t public;
++	configuration_attribute_type_t types[4];
++	int count;
++	int pos;
++} dns_enumerator_t;
++
++METHOD(enumerator_t, dns_enumerate, bool,
++	dns_enumerator_t *this, va_list args)
++{
++	configuration_attribute_type_t *type;
++	chunk_t *data;
++
++	VA_ARGS_VGET(args, type, data);
++	if (this->pos >= this->count)
++	{
++		return FALSE;
++	}
++	*type = this->types[this->pos++];
++	*data = chunk_empty;
++	return TRUE;
++}
++
++/**
++ * Check if a list of virtual IPs has one of the given family
++ */
++static bool has_vip_family(linked_list_t *vips, int family)
++{
++	enumerator_t *enumerator;
++	host_t *host;
++	bool found = FALSE;
++
++	enumerator = vips->create_enumerator(vips);
++	while (enumerator->enumerate(enumerator, &host))
++	{
++		if (host->get_family(host) == family)
++		{
++			found = TRUE;
++			break;
++		}
++	}
++	enumerator->destroy(enumerator);
++	return found;
++}
++
++METHOD(attribute_handler_t, dns_create_attribute_enumerator, enumerator_t*,
++	attribute_handler_t *this, ike_sa_t *ike_sa, linked_list_t *vips)
++{
++	dns_enumerator_t *enumerator;
++
++	INIT(enumerator,
++		.public = {
++			.enumerate = enumerator_enumerate_default,
++			.venumerate = _dns_enumerate,
++			.destroy = (void*)free,
++		},
++	);
++	if (has_vip_family(vips, AF_INET))
++	{
++		enumerator->types[enumerator->count++] = INTERNAL_IP4_DNS;
++	}
++	if (has_vip_family(vips, AF_INET6))
++	{
++		enumerator->types[enumerator->count++] = INTERNAL_IP6_DNS;
++	}
++	if (ike_sa->get_version(ike_sa) == IKEV1)
++	{
++		enumerator->types[enumerator->count++] = UNITY_DEF_DOMAIN;
++		enumerator->types[enumerator->count++] = UNITY_SPLITDNS_NAME;
++	}
++	else
++	{
++		enumerator->types[enumerator->count++] = INTERNAL_DNS_DOMAIN;
++	}
++	return &enumerator->public;
++}
++
+ METHOD(plugin_t, get_name, char*,
+ 	private_vici_plugin_t *this)
+ {
+@@ -139,6 +257,7 @@
+ 										  &this->config->backend);
+ 			charon->attributes->add_provider(charon->attributes,
+ 											 &this->attrs->provider);
++			charon->attributes->add_handler(charon->attributes, &this->dns);
+ 			charon->bus->add_logger(charon->bus, &this->logger->logger);
+ 			charon->bus->add_listener(charon->bus, &this->query->listener);
+ 			return TRUE;
+@@ -149,6 +268,7 @@
+ 	{
+ 		charon->bus->remove_listener(charon->bus, &this->query->listener);
+ 		charon->bus->remove_logger(charon->bus, &this->logger->logger);
++		charon->attributes->remove_handler(charon->attributes, &this->dns);
+ 		charon->attributes->remove_provider(charon->attributes,
+ 											&this->attrs->provider);
+ 		charon->backends->remove_backend(charon->backends,
+@@ -202,6 +322,11 @@
+ 				.destroy = _destroy,
+ 			},
+ 		},
++		.dns = {
++			.handle = _dns_handle,
++			.release = _dns_release,
++			.create_attribute_enumerator = _dns_create_attribute_enumerator,
++		},
+ 	);
+ 
+ 	return &this->public.plugin;
+diff -ruN a/src/libcharon/plugins/vici/vici_query.c b/src/libcharon/plugins/vici/vici_query.c
+--- a/src/libcharon/plugins/vici/vici_query.c	2026-12-01 00:02:05.417806290 +0700
++++ b/src/libcharon/plugins/vici/vici_query.c	2026-12-01 00:02:06.515304831 +0700
+@@ -541,6 +541,92 @@
+ }
+ 
+ /**
++ * tunnelkeeper: domain attribute value fit to print: printable ASCII, no quote
++ */
++static bool printable_domain(chunk_t data)
++{
++	size_t i;
++
++	if (!data.len || data.len > 255)
++	{
++		return FALSE;
++	}
++	for (i = 0; i < data.len; i++)
++	{
++		if (data.ptr[i] < 0x20 || data.ptr[i] > 0x7e || data.ptr[i] == '"')
++		{
++			return FALSE;
++		}
++	}
++	return TRUE;
++}
++
++/**
++ * tunnelkeeper: list DNS servers (servers) or DNS domains received from the
++ * peer (requested by the handler in vici_plugin.c)
++ */
++static void list_dns(vici_builder_t *b, ike_sa_t *ike_sa, bool servers,
++					 char *name)
++{
++	enumerator_t *enumerator;
++	configuration_attribute_type_t type;
++	chunk_t data;
++	bool handled, has = FALSE;
++	host_t *host;
++
++	enumerator = ike_sa->create_attribute_enumerator(ike_sa);
++	while (enumerator->enumerate(enumerator, &type, &data, &handled))
++	{
++		host = NULL;
++		switch (type)
++		{
++			case INTERNAL_IP4_DNS:
++			case INTERNAL_IP6_DNS:
++				if (!servers)
++				{
++					continue;
++				}
++				host = host_create_from_chunk(
++							type == INTERNAL_IP4_DNS ? AF_INET : AF_INET6, data, 0);
++				if (!host)
++				{
++					continue;
++				}
++				break;
++			case INTERNAL_DNS_DOMAIN:
++			case UNITY_DEF_DOMAIN:
++			case UNITY_SPLITDNS_NAME:
++				if (servers || !printable_domain(data))
++				{
++					continue;
++				}
++				break;
++			default:
++				continue;
++		}
++		if (!has)
++		{
++			b->begin_list(b, name);
++			has = TRUE;
++		}
++		if (host)
++		{
++			b->add_li(b, "%H", host);
++			host->destroy(host);
++		}
++		else
++		{
++			b->add_li(b, "%.*s", (int)data.len, data.ptr);
++		}
++	}
++	enumerator->destroy(enumerator);
++	if (has)
++	{
++		b->end_list(b);
++	}
++}
++
++/**
+  * List details of an IKE_SA
+  */
+ static void list_ike(private_vici_query_t *this, vici_builder_t *b,
+@@ -657,6 +743,8 @@
+ 
+ 	list_vips(this, b, ike_sa, TRUE, "local-vips");
+ 	list_vips(this, b, ike_sa, FALSE, "remote-vips");
++	list_dns(b, ike_sa, TRUE, "dns");
++	list_dns(b, ike_sa, FALSE, "dns-domains");
+ 
+ 	list_task_queue(this, b, ike_sa, TASK_QUEUE_QUEUED, "tasks-queued");
+ 	list_task_queue(this, b, ike_sa, TASK_QUEUE_ACTIVE, "tasks-active");

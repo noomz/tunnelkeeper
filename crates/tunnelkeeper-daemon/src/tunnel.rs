@@ -18,7 +18,7 @@ use ipnet::IpNet;
 use ipnet::Ipv6Net;
 use tokio::time::Instant;
 use tunnelkeeper_api::wire::{Engine, FailReason, TunnelId, TunnelInfo, TunnelState};
-use tunnelkeeper_profile::Ipv6Leak;
+use tunnelkeeper_profile::{Ipsec, Ipv6Leak};
 
 use crate::admission::{Shape, is_default, subtract};
 use crate::backoff::Backoff;
@@ -40,6 +40,8 @@ pub struct ConnectSpec {
     /// Profile `dns_domains`, joined with pushed split-DNS domains.
     pub dns_domains: Vec<String>,
     pub ipv6_leak: Ipv6Leak,
+    /// `[ipsec]`: what the charon adapter connects with. None for other Engines.
+    pub ipsec: Option<Ipsec>,
 }
 
 impl ConnectSpec {
@@ -83,6 +85,16 @@ impl Plan {
     }
 }
 
+/// V20: effective routes not inside the union of the negotiated traffic
+/// selectors. A route two selectors cover together is inside.
+pub fn outside_policy(routes: &[IpNet], selectors: &[IpNet]) -> Vec<IpNet> {
+    routes
+        .iter()
+        .filter(|r| !subtract(&[**r], selectors).is_empty())
+        .copied()
+        .collect()
+}
+
 /// V21, §C.route T20: an IPv4-only Full tunnel (no `::/0` among its routes)
 /// routes `::/0` minus `exclude` into its tun, unless `ipv6_leak = "allow"`.
 /// Its own IPv6 routes are cut out too, so no prefix is added twice. An IPv6
@@ -118,6 +130,8 @@ pub enum Input {
     Configured(Plan),
     /// Pushed config refused by admission.
     Refused,
+    /// An effective route lies outside the IPsec policy (V20).
+    OutsidePolicy,
     /// Driver applied the plan.
     Applied,
     /// Driver could not apply the plan (already rolled back).
@@ -280,6 +294,7 @@ impl Tunnel {
                 vec![Action::Publish, Action::Apply(plan)]
             }
             Input::Refused => self.fail(FailReason::RouteOverlap),
+            Input::OutsidePolicy => self.fail(FailReason::RoutesOutsidePolicy),
             Input::Applied if self.state == S::Configuring => {
                 self.applied = true;
                 self.backoff.succeed();
@@ -397,6 +412,7 @@ mod tests {
                 dns_servers: None,
                 dns_domains: Vec::new(),
                 ipv6_leak: Ipv6Leak::Block,
+                ipsec: None,
             },
         )
     }
@@ -436,6 +452,7 @@ mod tests {
             (FailReason::EngineCrashed, vec![Input::Crashed]),
             (FailReason::EngineCrashed, vec![Input::ApplyFailed]),
             (FailReason::RouteOverlap, vec![Input::Refused]),
+            (FailReason::RoutesOutsidePolicy, vec![Input::OutsidePolicy]),
             (
                 FailReason::AuthNeeded,
                 vec![Input::NeedsInput, Input::PromptExpired],

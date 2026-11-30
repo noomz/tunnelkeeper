@@ -3,6 +3,7 @@
 
 pub mod admission;
 pub mod backoff;
+pub mod charon;
 pub mod daemon;
 pub mod engine;
 pub mod epoch;
@@ -16,3 +17,4 @@ pub mod secrets;
 pub mod server;
 pub mod tunnel;
 pub mod tunnels;
+pub mod vici;

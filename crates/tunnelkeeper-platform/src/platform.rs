@@ -15,6 +15,12 @@ pub trait Platform: Send + Sync + 'static {
     /// attaches to it (openvpn2 `--dev-node`).
     fn create_tun(&self) -> impl Future<Output = Result<String>> + Send;
 
+    /// The Daemon itself holds tun `name` from [`Platform::create_tun`]: no
+    /// Engine opens it (kernel IPsec, §C.arch T23). macOS opens the utun and
+    /// keeps the fd until [`Platform::destroy_tun`]; Linux's persistent tun
+    /// needs no holder.
+    fn hold_tun(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
     /// Destroy a tun/utun. Its addresses, routes and DNS go with it.
     fn destroy_tun(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
 

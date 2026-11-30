@@ -18,7 +18,7 @@ use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_daemon::tunnels::Tunnels;
 use tunnelkeeper_platform::RouteVia;
 use tunnelkeeper_platform::fake::FakePlatform;
-use tunnelkeeper_profile::Ipv6Leak;
+use tunnelkeeper_profile::{Ike, IkeMode, Ipsec, Ipv6Leak};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
@@ -200,6 +200,31 @@ pub fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> Connect
         dns_servers: None,
         dns_domains: domains.iter().map(|d| (*d).into()).collect(),
         ipv6_leak: Ipv6Leak::Block,
+        ipsec: None,
+    }
+}
+
+/// FortiGate-style IKEv1 Aggressive + XAuth settings.
+pub fn ipsec_settings(remote_id: Option<&str>) -> Ipsec {
+    Ipsec {
+        gateway: "vpn.example.net".into(),
+        ike: Ike::V1(IkeMode::Aggressive),
+        ike_proposals: vec!["aes256-sha256-modp2048".into()],
+        esp_proposals: vec!["aes256-sha256".into()],
+        local_id: None,
+        remote_id: remote_id.map(Into::into),
+        dpd_s: None,
+        ike_lifetime_s: None,
+        esp_lifetime_s: None,
+    }
+}
+
+/// An IPsec Profile's connect-time copy.
+pub fn ipsec_spec(profile: &str, remote_id: Option<&str>) -> ConnectSpec {
+    ConnectSpec {
+        engine: Engine::Charon,
+        ipsec: Some(ipsec_settings(remote_id)),
+        ..spec(profile, None, &[])
     }
 }
 
@@ -211,6 +236,7 @@ pub fn pushed(routes: &[&str], domains: &[&str]) -> Pushed {
         routes: nets(routes),
         dns_servers: vec!["10.255.0.1".parse().expect("ip")],
         dns_domains: domains.iter().map(|d| (*d).into()).collect(),
+        selectors: None,
     }
 }
 

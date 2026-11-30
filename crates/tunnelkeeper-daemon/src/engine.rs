@@ -1,6 +1,7 @@
 //! What an Engine adapter reports to the Tunnel state machine, and the
 //! trait the driver starts and stops Engine sessions through (§C.arch).
-//! Real adapters land in T22–T25; tests use a scripted fake.
+//! [`EngineSet`] routes to the adapters (charon: T23; openvpn2, openconnect:
+//! T24, T25); tests use a scripted fake.
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -8,6 +9,9 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
 
+use tokio::sync::mpsc;
+
+use crate::charon::Charon;
 use crate::tunnel::ConnectSpec;
 
 /// How an adapter classifies a failure. Only `Transport` reconnects (V3, V4).
@@ -37,6 +41,9 @@ pub struct Pushed {
     pub dns_servers: Vec<IpAddr>,
     /// Split-DNS domains.
     pub dns_domains: Vec<String>,
+    /// IPsec: negotiated remote traffic selectors, union over CHILD_SAs.
+    /// Every effective route must lie inside (V20). None: nothing to check.
+    pub selectors: Option<Vec<IpNet>>,
 }
 
 /// What an Engine asks a person for. The broker mints the prompt (§C.api).
@@ -76,6 +83,12 @@ pub enum Report {
     },
 }
 
+/// Kernel IPsec: no Engine opens the tun, the Daemon holds it so the VIP,
+/// routes and DNS have an interface (§C.arch T23).
+pub fn daemon_holds_tun(engine: Engine) -> bool {
+    engine == Engine::Charon
+}
+
 /// Starts and stops Engine sessions. Results come back as [`Report`]s on
 /// the channel the driver reads.
 pub trait Engines: Send + Sync + 'static {
@@ -94,4 +107,41 @@ pub trait Engines: Send + Sync + 'static {
     /// only reusable fields, locked, in the Tunnel's secret store (V7). A
     /// `notice` gets empty values, also when it times out.
     fn answer(&self, id: &TunnelId, values: AnswerValues) -> impl Future<Output = ()> + Send;
+}
+
+/// The Daemon's Engines: each call goes to its Engine's adapter. Adapters
+/// only enqueue (the driver holds the Tunnels lock, §C.arch T23).
+pub struct EngineSet {
+    charon: Charon,
+    reports: mpsc::UnboundedSender<Report>,
+}
+
+impl EngineSet {
+    pub fn new(charon: Charon, reports: mpsc::UnboundedSender<Report>) -> Self {
+        Self { charon, reports }
+    }
+}
+
+impl Engines for EngineSet {
+    async fn start(&self, id: &TunnelId, spec: &ConnectSpec, _tun: &str) {
+        match spec.engine {
+            Engine::Charon => self.charon.start(id, spec),
+            Engine::Openvpn2 | Engine::Openconnect => {
+                tracing::warn!(tunnel = %id.0, engine = ?spec.engine, "Engine adapter not built yet (T24, T25)");
+                let _ = self.reports.send(Report::Tunnel {
+                    id: id.clone(),
+                    event: EngineEvent::Failed(FailureClass::Unclassified),
+                });
+            }
+        }
+    }
+
+    /// Only charon has sessions; it ignores Tunnels it does not carry.
+    async fn stop(&self, id: &TunnelId) {
+        self.charon.stop(id);
+    }
+
+    async fn answer(&self, id: &TunnelId, values: AnswerValues) {
+        self.charon.answer(id, values);
+    }
 }
