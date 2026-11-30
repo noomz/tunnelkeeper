@@ -59,10 +59,12 @@ pub enum ErrorCode {
     NoSuchPrompt,
     AnswerInvalid,
     TooManyClients,
+    /// The Profile store's disk failed (full, read-only); `detail` = I/O kind.
+    StoreFailed,
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::UnsupportedVersion,
         Self::ProfileBusy,
         Self::FullTunnelActive,
@@ -79,6 +81,7 @@ impl ErrorCode {
         Self::NoSuchPrompt,
         Self::AnswerInvalid,
         Self::TooManyClients,
+        Self::StoreFailed,
     ];
 
     /// Wire name.
@@ -100,6 +103,7 @@ impl ErrorCode {
             Self::NoSuchPrompt => "no_such_prompt",
             Self::AnswerInvalid => "answer_invalid",
             Self::TooManyClients => "too_many_clients",
+            Self::StoreFailed => "store_failed",
         }
     }
 }
