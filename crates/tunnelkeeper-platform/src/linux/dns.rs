@@ -80,24 +80,34 @@ pub(crate) fn link_args(dns: &DnsConfig) -> LinkArgs {
     }
 }
 
-async fn system_bus() -> Option<zbus::Connection> {
-    zbus::Connection::system().await.ok()
+const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
+
+/// None only when the host has no system bus; a bus that is there but
+/// fails is an error, never a silent "resolved absent".
+async fn system_bus() -> Result<Option<zbus::Connection>> {
+    if std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").is_none() && !Path::new(SYSTEM_BUS).exists() {
+        return Ok(None);
+    }
+    zbus::Connection::system()
+        .await
+        .map(Some)
+        .map_err(|e| PlatformError::Os(format!("system bus: {e}")))
 }
 
-async fn has_owner(bus: &zbus::Connection, name: &str) -> bool {
-    let Ok(reply) = bus
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "NameHasOwner",
-            &(name,),
-        )
-        .await
-    else {
-        return false;
-    };
-    reply.body().deserialize::<bool>().unwrap_or(false)
+async fn has_owner(bus: &zbus::Connection, name: &str) -> Result<bool> {
+    let fail = |e: zbus::Error| PlatformError::Os(format!("system bus NameHasOwner {name}: {e}"));
+    bus.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &(name,),
+    )
+    .await
+    .map_err(fail)?
+    .body()
+    .deserialize::<bool>()
+    .map_err(fail)
 }
 
 async fn resolved<B>(bus: &zbus::Connection, method: &str, body: &B) -> zbus::Result<()>
@@ -148,9 +158,9 @@ async fn resolved_revert(bus: &zbus::Connection, ifindex: i32) -> Result<()> {
 }
 
 pub(crate) async fn set(paths: &Paths, dns: &DnsConfig, ifindex: u32) -> Result<()> {
-    let bus = system_bus().await;
+    let bus = system_bus().await?;
     if let Some(bus) = &bus
-        && has_owner(bus, RESOLVED).await
+        && has_owner(bus, RESOLVED).await?
     {
         return resolved_set(bus, ifindex as i32, link_args(dns)).await;
     }
@@ -163,7 +173,7 @@ pub(crate) async fn set(paths: &Paths, dns: &DnsConfig, ifindex: u32) -> Result<
         return resolvconf_set(&rc, paths, &dns.iface, &dns.servers);
     }
     let nm = match &bus {
-        Some(bus) => has_owner(bus, NETWORK_MANAGER).await,
+        Some(bus) => has_owner(bus, NETWORK_MANAGER).await?,
         None => false,
     };
     file_set(paths, &dns.iface, &dns.servers, nm)
@@ -173,11 +183,16 @@ pub(crate) async fn set(paths: &Paths, dns: &DnsConfig, ifindex: u32) -> Result<
 /// when the backends on hand changed.
 pub(crate) async fn clear(paths: &Paths, iface: &str, ifindex: Option<u32>) -> Result<()> {
     let mut first = Ok(());
-    if let Some(i) = ifindex
-        && let Some(bus) = system_bus().await
-        && has_owner(&bus, RESOLVED).await
-    {
-        first = resolved_revert(&bus, i as i32).await;
+    if let Some(i) = ifindex {
+        first = match system_bus().await {
+            Ok(Some(bus)) => match has_owner(&bus, RESOLVED).await {
+                Ok(true) => resolved_revert(&bus, i as i32).await,
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            },
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        };
     }
     for r in [resolvconf_clear(paths, iface), file_clear(paths, iface)] {
         if first.is_ok() {
@@ -387,6 +402,26 @@ mod tests {
             ]
         );
         assert!(!a.default_route);
+    }
+
+    /// The real system bus answers (no privilege needed): resolved is seen
+    /// exactly when systemd says it runs, so it is never silently skipped.
+    #[tokio::test]
+    async fn system_bus_sees_resolved() {
+        let Some(bus) = system_bus().await.expect("bus present but failing") else {
+            return;
+        };
+        let active = std::process::Command::new("systemctl")
+            .args(["is-active", "systemd-resolved"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active")
+            .unwrap_or(false);
+        assert_eq!(has_owner(&bus, RESOLVED).await.unwrap(), active);
+        assert!(
+            !has_owner(&bus, "org.example.TunnelkeeperNoSuchName")
+                .await
+                .unwrap()
+        );
     }
 
     #[test]
