@@ -229,6 +229,28 @@ pub(crate) fn remove(a: &Address) -> Result<()> {
     }
 }
 
+/// Gives `iface` IPv6 (link-local `fe80::1/64`) when it has none, so the
+/// kernel takes inet6 routes into it (B8). Not journalled: the address
+/// dies with the utun.
+pub(crate) fn attach_ipv6(iface: &str) -> Result<()> {
+    let has_v6 = list()
+        .map_err(|e| PlatformError::Os(format!("list {iface}: {e}")))?
+        .iter()
+        .any(|i| i.name == iface && i.addrs.iter().any(|n| n.addr().is_ipv6()));
+    if has_v6 {
+        return Ok(());
+    }
+    let link_local = Address {
+        iface: iface.to_owned(),
+        addr: "fe80::1/64".parse().expect("net"),
+        peer: None,
+    };
+    match add(&link_local) {
+        Ok(()) | Err(PlatformError::AlreadyExists(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// IPv4 / IPv6 addresses on `iface` (DNS service `Addresses`).
 pub(crate) fn addrs_of(iface: &str) -> io::Result<Vec<IpAddr>> {
     Ok(list()?

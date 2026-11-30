@@ -62,13 +62,23 @@ fn primary_iface() -> Option<String> {
         })
 }
 
-/// First resolver block of `scutil --dns` (the default resolver).
-fn first_resolver() -> String {
+/// The default resolver of `scutil --dns`: first block of the main section
+/// with no `domain` and not `Supplemental` (Tailscale and the like list
+/// supplemental resolvers ahead of it).
+fn default_resolver() -> String {
     let dns = out("scutil", &["--dns"]);
-    let start = dns.find("resolver #1").unwrap_or(0);
-    let rest = &dns[start..];
-    let end = rest[1..].find("resolver #").map_or(rest.len(), |i| i + 1);
-    rest[..end].to_owned()
+    let main = dns
+        .split("DNS configuration (for scoped queries)")
+        .next()
+        .unwrap_or("");
+    main.split("resolver #")
+        .skip(1)
+        .find(|block| {
+            !block.lines().any(|l| l.trim_start().starts_with("domain"))
+                && !block.contains("Supplemental")
+        })
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn eventually(what: &str, f: impl Fn() -> bool) {
@@ -197,7 +207,7 @@ async fn macos_platform_apply_revert() {
         "Split never takes the primary service"
     );
     assert!(
-        !first_resolver().contains(SPLIT_DNS),
+        !default_resolver().contains(SPLIT_DNS),
         "Split is not the default resolver"
     );
 
@@ -209,8 +219,8 @@ async fn macos_platform_apply_revert() {
     })
     .await
     .expect("full dns");
-    eventually("full resolver first", || {
-        first_resolver().contains(FULL_DNS)
+    eventually("full resolver is the default", || {
+        default_resolver().contains(FULL_DNS)
     });
     eventually("split domain gone", || {
         !out("scutil", &["--dns"]).contains(SPLIT_DOMAIN)
@@ -251,6 +261,7 @@ async fn macos_platform_apply_revert() {
     );
 
     // Engine gone: its utun takes its routes along; reverting them is Ok.
+    os.add_address(&addr).await.expect("address again");
     os.add_route(&net).await.expect("net again");
     drop(engine_fd);
     eventually("utun gone with the Engine fd", || {

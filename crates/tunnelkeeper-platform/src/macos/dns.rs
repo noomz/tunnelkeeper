@@ -33,10 +33,13 @@ pub(crate) fn keys(iface: &str) -> [String; 3] {
 pub(crate) fn entities(dns: &DnsConfig, addrs: &[IpAddr]) -> Vec<(String, Dict)> {
     let [k4, k6, kdns] = keys(&dns.iface);
     let full = matches!(dns.scope, DnsScope::Primary);
+    // Link-local never listed: an IPv4-only Full tunnel's blackhole link-local
+    // (B8) must not make configd see an IPv6 service.
     let fam = |v6: bool| -> Vec<String> {
         addrs
             .iter()
             .filter(|a| a.is_ipv6() == v6)
+            .filter(|a| !matches!(a, IpAddr::V6(v6) if v6.is_unicast_link_local()))
             .map(ToString::to_string)
             .collect()
     };
@@ -243,6 +246,16 @@ mod tests {
         assert_eq!(
             val(dns, "SupplementalMatchDomainsNoSearch"),
             Some(&Value::Int(1))
+        );
+    }
+
+    #[test]
+    fn link_local_never_listed() {
+        let addrs = ["10.9.0.2".parse().unwrap(), "fe80::1".parse().unwrap()];
+        let e = entities(&cfg(DnsScope::Primary), &addrs);
+        assert!(
+            get(&e, "/IPv6").is_none(),
+            "only link-local IPv6: no IPv6 entity"
         );
     }
 
