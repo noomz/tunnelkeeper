@@ -126,10 +126,18 @@ pub enum Command {
 }
 
 /// Prompt answer, field name -> value. `Debug` prints names only, so a
-/// logged command never shows a secret (V6).
+/// logged command never shows a secret (V6); values are zeroed on drop (V7).
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct AnswerValues(pub BTreeMap<String, String>);
+
+impl Drop for AnswerValues {
+    fn drop(&mut self) {
+        for v in self.0.values_mut() {
+            zeroize::Zeroize::zeroize(v);
+        }
+    }
+}
 
 impl fmt::Debug for AnswerValues {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

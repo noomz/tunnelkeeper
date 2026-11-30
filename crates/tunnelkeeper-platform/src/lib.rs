@@ -5,6 +5,7 @@
 
 mod model;
 mod platform;
+mod secret;
 
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -16,3 +17,4 @@ pub use model::{
     Address, Applied, DnsConfig, DnsScope, InterfaceInfo, PlatformError, Route, RouteVia, Uplink,
 };
 pub use platform::Platform;
+pub use secret::{LockError, LockedBytes};

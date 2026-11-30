@@ -10,6 +10,7 @@ pub mod interim;
 pub mod journal;
 pub mod prompts;
 pub mod run;
+pub mod secrets;
 pub mod server;
 pub mod tunnel;
 pub mod tunnels;

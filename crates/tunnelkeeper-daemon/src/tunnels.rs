@@ -23,6 +23,7 @@ use crate::engine::{EngineEvent, Engines, FailureClass, PromptRequest, Report};
 use crate::hub::Hub;
 use crate::journal::{Entry, Journal, JournalError};
 use crate::prompts::{self, Broker};
+use crate::secrets::{Reuse, Secrets};
 use crate::tunnel::{Action, ConnectSpec, Ctx, Input, Plan, Tunnel};
 
 type JitterFn = Box<dyn FnMut() -> f64 + Send>;
@@ -60,6 +61,8 @@ struct Slot {
     plan: Option<Plan>,
     /// `conn` whose `connect` made the Tunnel; on every prompt of it.
     requested_by: Option<u64>,
+    /// Reusable answers; zeroed on drop (removal, replacement, exit).
+    secrets: Secrets,
 }
 
 impl<P: Platform, E: Engines> Tunnels<P, E> {
@@ -123,6 +126,25 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         info(&st, id)
     }
 
+    /// The Tunnel's stored secret fields, names only (V6).
+    pub async fn stored_fields(&self, id: &TunnelId) -> Vec<(PromptKind, String)> {
+        let st = self.state.lock().await;
+        st.slots
+            .get(id)
+            .map(|slot| slot.secrets.fields())
+            .unwrap_or_default()
+    }
+
+    /// `line` with the Tunnel's stored secrets redacted: Engine output goes
+    /// through here before it is logged (§C.arch, V6).
+    pub async fn redact(&self, id: &TunnelId, line: &str) -> String {
+        let st = self.state.lock().await;
+        match st.slots.get(id) {
+            Some(slot) => slot.secrets.redact(line).into_owned(),
+            None => line.to_owned(),
+        }
+    }
+
     /// `connect`: ≤1 Tunnel per Profile (a failed one is replaced), then
     /// admission when Profile `routes` fix the shape. Returns the new id.
     /// `conn` is the Client asking; its prompts name it in `requested_by`.
@@ -156,6 +178,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             entries: Vec::new(),
             plan: None,
             requested_by: Some(conn),
+            secrets: Secrets::default(),
         };
         match tun {
             Ok((name, entry)) => {
@@ -187,7 +210,8 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
 
     /// `answer` from `conn`: the first valid answer wins, closes the prompt
     /// for every Client and goes to the Engine; later ones get
-    /// `prompt_closed` (V25). An invalid one leaves the prompt open.
+    /// `prompt_closed` (V25). An invalid one leaves the prompt open. Its
+    /// reusable fields are kept in the Tunnel's secret store (§C.secret).
     pub async fn answer(
         &self,
         conn: u64,
@@ -204,6 +228,10 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             by: Some(conn),
         });
         let tunnel = open.info.tunnel;
+        if let Some(slot) = st.slots.get_mut(&tunnel) {
+            slot.secrets
+                .remember(open.info.kind, &open.info.fields, &values);
+        }
         self.engines.answer(&tunnel, values).await;
         self.drive(st, &tunnel, Input::Answered).await;
         Ok(())
@@ -228,6 +256,30 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             self.drive(st, &tunnel, Input::Answered).await;
         } else {
             self.drive(st, &tunnel, Input::PromptExpired).await;
+        }
+    }
+
+    /// An Engine prompt. On reconnect or re-auth, stored answers go to the
+    /// Engine with no prompt opened; the same fields asked again right
+    /// after mean the Gateway rejected them: `failed auth_failed` (§C.secret).
+    async fn prompt(&self, st: &mut State, id: &TunnelId, req: PromptRequest) -> Input {
+        let slot = st.slots.get_mut(id).expect("reported Tunnel exists");
+        if !slot.tunnel.reuse_allowed() {
+            return self.open_prompt(st, id, req);
+        }
+        match slot.secrets.reuse(&req) {
+            Reuse::Ask => self.open_prompt(st, id, req),
+            Reuse::Answer(values) => {
+                self.cancel_prompt(st, id);
+                tracing::debug!(tunnel = %id.0, kind = ?req.kind, "prompt answered from stored secrets");
+                self.engines.answer(id, values).await;
+                Input::Answered
+            }
+            Reuse::Rejected => {
+                self.cancel_prompt(st, id);
+                tracing::warn!(tunnel = %id.0, kind = ?req.kind, "stored secret rejected");
+                Input::Failed(FailureClass::Auth)
+            }
         }
     }
 
@@ -276,14 +328,18 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 if !matches!(event, EngineEvent::Prompt(_)) {
                     self.cancel_prompt(st, &id);
                 }
-                let slot = &st.slots[&id];
+                if matches!(event, EngineEvent::Configured(_) | EngineEvent::Resumed)
+                    && let Some(slot) = st.slots.get_mut(&id)
+                {
+                    slot.secrets.confirmed();
+                }
                 let input = match event {
-                    EngineEvent::Prompt(req) => self.open_prompt(st, &id, req),
+                    EngineEvent::Prompt(req) => self.prompt(st, &id, req).await,
                     EngineEvent::Reauth => Input::Reauth,
                     EngineEvent::Resumed => Input::Resumed,
                     EngineEvent::Failed(class) => Input::Failed(class),
                     EngineEvent::Configured(pushed) => {
-                        let plan = Plan::new(&slot.tunnel.spec, pushed);
+                        let plan = Plan::new(&st.slots[&id].tunnel.spec, pushed);
                         match admission::admit(&plan.shape, live_shapes(st, Some(&id))) {
                             Ok(()) => Input::Configured(plan),
                             Err(refusal) => {
@@ -352,7 +408,8 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 self.hub.publish(Event::Tunnel(info(st, id)?));
             }
             Action::StartEngine => {
-                let slot = st.slots.get(id)?;
+                let slot = st.slots.get_mut(id)?;
+                slot.secrets.confirmed();
                 let (tun, _) = slot.tun.as_ref()?;
                 self.engines.start(id, &slot.tunnel.spec, tun).await;
             }
@@ -374,6 +431,11 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                     tokio::time::sleep(after).await;
                     let _ = tx.send(Due::Retry(id, generation));
                 });
+            }
+            Action::Wipe => {
+                if let Some(slot) = st.slots.get_mut(id) {
+                    slot.secrets.wipe();
+                }
             }
             Action::Remove => {
                 st.slots.remove(id);

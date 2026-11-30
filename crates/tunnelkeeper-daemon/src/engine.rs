@@ -87,7 +87,8 @@ pub trait Engines: Send + Sync + 'static {
     /// Stop the session for `id`. A no-op when none runs.
     fn stop(&self, id: &TunnelId) -> impl Future<Output = ()> + Send;
 
-    /// The answer to the Tunnel's open prompt, by move: the Daemon keeps
-    /// no copy (V31). A `notice` gets empty values, also when it times out.
+    /// The answer to the Tunnel's open prompt, by move. The Daemon keeps
+    /// only reusable fields, locked, in the Tunnel's secret store (V7). A
+    /// `notice` gets empty values, also when it times out.
     fn answer(&self, id: &TunnelId, values: AnswerValues) -> impl Future<Output = ()> + Send;
 }
