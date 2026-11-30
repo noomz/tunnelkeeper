@@ -7,7 +7,10 @@
 //!   writes a root-only `strongswan.conf` (V2: charon installs no route, VIP
 //!   or DNS; V5: no secret in it).
 //! - Per Tunnel: PSK prompt, then XAuth (v1) / EAP (v2) username + password,
-//!   then `load-shared`, `load-conn` (proposals verbatim, V16), `initiate`.
+//!   then `load-shared`, `load-conn` (proposals verbatim, V16), `initiate` on
+//!   its own VICI connection: charon raises no alert for every failure (a
+//!   rejected XAuth password raises none), so the result of the initiate,
+//!   classified by the alerts and log lines before it, ends a failed attempt.
 //! - Child up → `Configured` with VIPs, routes and selectors from the
 //!   traffic selectors (V20 is checked by the driver), DNS from the patched
 //!   vici keys. Alerts and down events classify failures.
@@ -24,6 +27,7 @@ use std::time::Duration;
 
 use ipnet::{IpNet, Ipv4Subnets, Ipv6Subnets};
 use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
 use tunnelkeeper_profile::{Ike, IkeMode, Ipsec};
 use zeroize::Zeroizing;
@@ -344,6 +348,7 @@ impl Charon {
         reports: mpsc::UnboundedSender<Report>,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (initiated_tx, initiated_rx) = mpsc::unbounded_channel();
         let actor = Actor {
             spawner,
             config,
@@ -353,6 +358,9 @@ impl Charon {
             events: None,
             sessions: BTreeMap::new(),
             secrets: Arc::default(),
+            generation: 0,
+            initiated_tx,
+            initiated_rx,
         };
         tokio::spawn(actor.run());
         Self { tx }
@@ -392,6 +400,18 @@ struct Session {
     ike_sas: BTreeSet<String>,
     children: BTreeSet<String>,
     last: Option<Pushed>,
+    /// Tells this session's initiate result from an earlier one's.
+    generation: u64,
+    /// The initiate waiting on its own connection.
+    initiating: Option<AbortHandle>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(task) = self.initiating.take() {
+            task.abort();
+        }
+    }
 }
 
 struct Proc {
@@ -415,9 +435,20 @@ struct Actor {
     events: Option<Events>,
     sessions: BTreeMap<TunnelId, Session>,
     secrets: SecretSet,
+    generation: u64,
+    initiated_tx: mpsc::UnboundedSender<Initiated>,
+    initiated_rx: mpsc::UnboundedReceiver<Initiated>,
+}
+
+/// An initiate's end: `Err` = the attempt failed, with its class.
+struct Initiated {
+    id: TunnelId,
+    generation: u64,
+    outcome: Result<(), FailureClass>,
 }
 
 enum Got {
+    Initiated(Initiated),
     Cmd(Option<Cmd>),
     Event(Option<(String, Message)>),
     Exit(Exit),
@@ -447,12 +478,14 @@ impl Actor {
             let handle = self.proc.as_ref().map(|p| p.handle.clone());
             let mut events = self.events.take();
             let got = tokio::select! {
+                Some(done) = self.initiated_rx.recv() => Got::Initiated(done),
                 cmd = self.rx.recv() => Got::Cmd(cmd),
                 ev = next_event(&mut events) => Got::Event(ev),
                 exit = next_exit(handle.as_ref()) => Got::Exit(exit),
             };
             self.events = events;
             match got {
+                Got::Initiated(done) => self.initiated(done),
                 Got::Cmd(Some(cmd)) => self.command(cmd).await,
                 Got::Cmd(None) => break,
                 Got::Event(Some((name, msg))) => self.event(&name, &msg).await,
@@ -515,7 +548,10 @@ impl Actor {
             ike_sas: BTreeSet::new(),
             children: BTreeSet::new(),
             last: None,
+            generation: self.generation,
+            initiating: None,
         };
+        self.generation += 1;
         self.sessions.insert(id.clone(), session);
         if let Err(e) = self.ensure_running().await {
             tracing::warn!(tunnel = %id.0, error = %e, "charon start failed");
@@ -610,17 +646,39 @@ impl Actor {
         p.vici
             .call("load-conn", load_conn(&conn, &s.ipsec, user))
             .await?;
-        p.vici
-            .call(
-                "initiate",
-                Message::new()
-                    .kv("child", &conn)
-                    .kv("ike", &conn)
-                    .kv("timeout", "-1")
-                    .kv("init-limits", "no"),
-            )
-            .await?;
+        let generation = s.generation;
+        let (path, tx, id) = (
+            self.config.vici_path(),
+            self.initiated_tx.clone(),
+            id.clone(),
+        );
+        let task = tokio::spawn(async move {
+            let outcome = initiate(&path, &conn).await;
+            let _ = tx.send(Initiated {
+                id,
+                generation,
+                outcome,
+            });
+        });
+        s.initiating = Some(task.abort_handle());
         Ok(())
+    }
+
+    /// A failed initiate ends the attempt unless an event already did.
+    fn initiated(&mut self, done: Initiated) {
+        let Some(s) = self.sessions.get_mut(&done.id) else {
+            return;
+        };
+        if s.generation != done.generation {
+            return;
+        }
+        s.initiating = None;
+        if let Err(class) = done.outcome
+            && s.step == Step::Connecting
+        {
+            tracing::warn!(tunnel = %done.id.0, ?class, "charon could not establish the Tunnel");
+            self.fail(&done.id, class);
+        }
     }
 
     async fn stop(&mut self, id: &TunnelId) {
@@ -826,6 +884,71 @@ impl Actor {
         s.step = Step::Up;
         s.last = Some(pushed.clone());
         self.report(id, EngineEvent::Configured(pushed));
+    }
+}
+
+/// Runs `initiate` for `conn` on a connection of its own and waits for the
+/// result. charon queues each connection's events in order, so every alert
+/// and log line raised before the answer is read by then.
+async fn initiate(path: &Path, conn: &str) -> Result<(), FailureClass> {
+    let Ok((client, mut events)) = Client::connect(path).await else {
+        return Err(FailureClass::Unclassified);
+    };
+    for event in ["alert", "log"] {
+        if client.register(event).await.is_err() {
+            return Err(FailureClass::Unclassified);
+        }
+    }
+    let msg = Message::new()
+        .kv("child", conn)
+        .kv("ike", conn)
+        .kv("timeout", "0")
+        .kv("init-limits", "no");
+    let reply = client.request("initiate", msg).await;
+    let mut class = None;
+    while let Ok((name, msg)) = events.try_recv() {
+        if class.is_none() {
+            class = initiate_class(conn, &name, &msg);
+        }
+    }
+    match reply {
+        Ok(m) if m.str("success") == Some("yes") => Ok(()),
+        Ok(m) => {
+            tracing::info!(conn, errmsg = m.str("errmsg"), "charon initiate failed");
+            Err(class.unwrap_or(FailureClass::Unclassified))
+        }
+        Err(e) => {
+            tracing::warn!(conn, error = %e, "charon initiate lost");
+            Err(class.unwrap_or(FailureClass::Unclassified))
+        }
+    }
+}
+
+/// What an event seen during an initiate says about its failure: an alert
+/// naming the conn, or charon's log line for a rejected XAuth / EAP login
+/// (charon raises no alert for those).
+pub fn initiate_class(conn: &str, name: &str, msg: &Message) -> Option<FailureClass> {
+    match name {
+        "alert" => {
+            let ours = msg
+                .sub("ike-sa")
+                .is_some_and(|m| m.sections().any(|(c, _)| c == conn));
+            if ours {
+                msg.str("type").and_then(classify_alert)
+            } else {
+                None
+            }
+        }
+        "log" if msg.str("ikesa-name") == Some(conn) => {
+            let line = msg.str("msg").unwrap_or_default();
+            let rejected = (line.starts_with("XAuth authentication of")
+                && line.ends_with("failed"))
+                || line.contains("EAP authentication failed")
+                || line.starts_with("EAP-MS-CHAPv2 verification failed")
+                || line.starts_with("EAP-MS-CHAPv2 failed with error");
+            rejected.then_some(FailureClass::Auth)
+        }
+        _ => None,
     }
 }
 
