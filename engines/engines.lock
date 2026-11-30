@@ -1,0 +1,22 @@
+# Engine + static-dep pins (SPEC §C.engine). Read by engines/build.sh; one source per line.
+# Fields (whitespace): name version os url sha256 sig licence-files spdx...
+#   os: all | linux.  sig: signature URL suffix, or "-" (no upstream signature: sha256 only).
+#   Signed sources verify against engines/keys/<name>.gpg (primary fpr in comment above the row).
+#   licence-files: comma-separated paths under <name>-<version>/.  spdx: rest of line.
+# Checksum-only: lz4 + libxml2 = upstream .sha256/.sha256sum; lzo = upstream page SHA1 matched;
+#   libcap-ng = GitHub tag archive, sha512 matched Arch PKGBUILD (no configure: autoreconf).
+
+# B146647E45A7B33947AB226B2A2C87D161692D40 OpenSSL <openssl@openssl.org>
+openssl     3.5.9  all   https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz  603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  .asc  LICENSE.txt  Apache-2.0
+# 5ED46A6721D365587791E2AA783FCD8E58BCAFBA Mark Adler <madler@alumni.caltech.edu>
+zlib        1.4    all   https://zlib.net/zlib-1.4.tar.gz  02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584  .asc  LICENSE  Zlib
+lz4         1.11.1 all   https://github.com/lz4/lz4/releases/download/v1.11.1/lz4-1.11.1.tar.gz  683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7  -  lib/LICENSE  BSD-2-Clause
+lzo         2.10   all   https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz  c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072  -  COPYING  GPL-2.0-or-later
+libxml2     2.15.4 all   https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz  98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821  -  Copyright  MIT
+libcap-ng   0.9.6  linux https://github.com/stevegrubb/libcap-ng/archive/v0.9.6/libcap-ng-0.9.6.tar.gz  399040138e0ca62fa2bcabd63da9af4431a246ef7a654561a0ca3cb00010a539  -  COPYING.LIB  LGPL-2.1-or-later
+# F554A3687412CFFEBDEFE0A312F5F7B42F2B01E7 OpenVPN - Security Mailing List <security@openvpn.net>
+openvpn     2.7.9  all   https://swupdate.openvpn.org/community/releases/openvpn-2.7.9.tar.gz  c42a6ed892ddfe2d6e3317a5040f19bec5827564affb2fe3f2b3904a94daacb1  .asc  COPYING,COPYRIGHT.GPL  GPL-2.0-only WITH openvpn-openssl-exception
+# BE07D9FD54809AB2C4B0FF5F63762CDA67E2F359 David Woodhouse <dwmw2@infradead.org>
+openconnect 9.21   all   https://www.infradead.org/openconnect/download/openconnect-9.21.tar.gz  5b32369467db6e5f317aa1ed12cfcbb81ed00bdbc765450b6bfcbdc300944a58  .asc  COPYING.LGPL,json/LICENSE  LGPL-2.1-only AND BSD-2-Clause
+# 948F158A4E76A27BF3D07532DF42C170B34DBA77 Andreas Steffen <andreas.steffen@strongswan.org>
+strongswan  6.1.0  all   https://download.strongswan.org/strongswan-6.1.0.tar.bz2  fe6c97481298767213cfc2e9a1da29fdd8018d481ff4cb9cf0283099654f20d4  .sig  COPYING,LICENSE  GPL-2.0-or-later

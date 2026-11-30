@@ -1,0 +1,119 @@
+name: engines
+
+# Builds the bundled Engines + static deps from engines/engines.lock (SPEC §C.engine, §C.pkg).
+# Bundle engines-<hash> = hash of engines/** + this file (engines/hash.sh). PRs build + check;
+# push to main publishes the bundle as pre-release tag engines-<hash> once. Releases reuse it.
+
+on:
+  pull_request:
+    paths: ['engines/**', '.github/workflows/engines.yml']
+  push:
+    branches: [main]
+    paths: ['engines/**', '.github/workflows/engines.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hash:
+    runs-on: ubuntu-24.04
+    outputs:
+      id: ${{ steps.hash.outputs.id }}
+      epoch: ${{ steps.hash.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: hash
+        run: |
+          echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: hash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, platform: macos-arm64, container: '' }
+          - { runner: ubuntu-24.04, platform: linux-x64, container: 'ubuntu:24.04' }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64, container: 'ubuntu:24.04' }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    env:
+      # Relative to the checkout (github.workspace is the host path inside containers).
+      OUT: out/${{ matrix.platform }}
+      SOURCE_DATE_EPOCH: ${{ needs.hash.outputs.epoch }}
+    steps:
+      - name: build tools
+        if: matrix.container != ''
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: build tools
+        if: matrix.container != ''
+        run: engines/deps-ubuntu.sh
+      - name: build
+        run: engines/build.sh "$OUT"
+      # V13
+      - name: charon_no_shared_objects
+        run: engines/check.sh charon_no_shared_objects engines/.work/stage/strongswan
+      - name: engines_self_contained
+        run: engines/check.sh engines_self_contained "$OUT/bin/${{ matrix.platform }}"/*
+      - name: smoke
+        run: |
+          "$OUT/bin/${{ matrix.platform }}/openvpn" --version | head -1
+          "$OUT/bin/${{ matrix.platform }}/openconnect" --version | head -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.hash.outputs.id }}-${{ matrix.platform }}
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+
+  bundle:
+    needs: [hash, build]
+    runs-on: ubuntu-24.04
+    env:
+      ID: ${{ needs.hash.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ needs.hash.outputs.id }}-*
+          path: parts
+      - name: assemble
+        run: |
+          engines/assemble.sh "$ID" parts/*
+          tar -czf "$ID.tar.gz" "$ID"
+          sha256sum "$ID.tar.gz" > "$ID.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.hash.outputs.id }}
+          path: |
+            ${{ needs.hash.outputs.id }}.tar.gz
+            ${{ needs.hash.outputs.id }}.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [hash, bundle]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      ID: ${{ needs.hash.outputs.id }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.hash.outputs.id }}
+      - name: pre-release engines-<hash>
+        run: |
+          if gh release view "$ID" > /dev/null 2>&1; then
+            echo "$ID already published; never rebuilt"
+            exit 0
+          fi
+          gh release create "$ID" --prerelease --target "$GITHUB_SHA" --title "$ID" \
+            --notes "Engine bundle $ID (engines/engines.lock at $GITHUB_SHA). Not a product release." \
+            "$ID.tar.gz" "$ID.tar.gz.sha256"
