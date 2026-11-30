@@ -218,15 +218,24 @@ async fn journal_remove_one() {
         .await
         .expect("pin");
 
-    // Network change: the pin moves to the new uplink.
+    // Network change: the pin moves to the new uplink. Old out first: like
+    // the kernel, the fake holds one route per destination.
     let wifi = tunnelkeeper_platform::Uplink {
         iface: "en1".to_owned(),
         gateway: "198.51.100.1".parse().unwrap(),
     };
     os.set_uplink(Some(wifi.clone()));
     let new_pin = Route::gateway_pin(gw, &wifi);
-    j.add_route(&os, &new_pin).await.expect("new pin");
+    let err = j
+        .add_route(&os, &new_pin)
+        .await
+        .expect_err("same host twice");
+    assert!(matches!(
+        err,
+        JournalError::Platform(PlatformError::AlreadyExists(_))
+    ));
     j.remove(&os, old_pin).await.expect("drop old pin");
+    j.add_route(&os, &new_pin).await.expect("new pin");
     j.remove(&os, old_pin)
         .await
         .expect("remove twice is a no-op");

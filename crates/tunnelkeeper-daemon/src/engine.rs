@@ -26,8 +26,11 @@ pub enum FailureClass {
 /// Configuration the Gateway pushed. The Daemon applies it (V2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pushed {
-    /// Gateway in use, incl. GP's chosen one.
+    /// Gateway in use, incl. GP's chosen one. Shown to Clients.
     pub gateway: Option<String>,
+    /// Address the Engine connected to; the Daemon pins a host route to it
+    /// through the uplink (§C.arch T18). Adapters fill it (T23–T25).
+    pub gateway_addr: Option<IpAddr>,
     /// VIPs for the Tunnel interface.
     pub addresses: Vec<IpNet>,
     pub routes: Vec<IpNet>,

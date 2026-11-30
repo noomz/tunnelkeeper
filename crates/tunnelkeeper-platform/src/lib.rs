@@ -11,6 +11,11 @@ mod secret;
 pub mod fake;
 
 #[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{MacOs, open_utun};
+
+#[cfg(target_os = "macos")]
 pub mod macos_service;
 
 pub use model::{
