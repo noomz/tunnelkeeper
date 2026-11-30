@@ -8,14 +8,16 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use tokio::sync::{Mutex, mpsc};
+use std::net::IpAddr;
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
 use tunnelkeeper_api::error::{ApiError, ErrorCode};
 use tunnelkeeper_api::wire::{
     AnswerValues, EngineState, Event, PromptId, PromptKind, PromptOutcome, TunnelId, TunnelInfo,
 };
+
 use tunnelkeeper_platform::{
-    Address, DnsConfig, DnsScope, Platform, PlatformError, Route, RouteVia,
+    Address, DnsConfig, DnsScope, Platform, PlatformError, Route, RouteVia, Uplink,
 };
 
 use crate::admission::{self, Refusal, Shape};
@@ -35,7 +37,9 @@ pub struct Tunnels<P: Platform, E: Engines> {
     state: Mutex<State>,
     /// Due timers send here, [`Tunnels::run`] feeds them back in.
     due_tx: mpsc::UnboundedSender<Due>,
-    due_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Due>>>,
+    /// Due timers and network changes for [`Tunnels::run`]. Subscribed in
+    /// `new`, so a change before `run` first polls is not lost.
+    inbox: std::sync::Mutex<Option<(mpsc::UnboundedReceiver<Due>, watch::Receiver<u64>)>>,
 }
 
 enum Due {
@@ -58,6 +62,9 @@ struct Slot {
     tun: Option<(String, Entry)>,
     /// Journal entries of the applied plan, oldest first.
     entries: Vec<Entry>,
+    /// Host route to the Gateway through the uplink; applied before the
+    /// plan's routes, moved on network change (§C.arch T18).
+    pin: Option<(Route, Entry)>,
     plan: Option<Plan>,
     /// `conn` whose `connect` made the Tunnel; on every prompt of it.
     requested_by: Option<u64>,
@@ -74,6 +81,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         journal: Journal,
         jitter: impl FnMut() -> f64 + Send + 'static,
     ) -> Arc<Self> {
+        let changes = platform.network_changes();
         let network_up = matches!(platform.uplink().await, Ok(Some(_)));
         let (due_tx, due_rx) = mpsc::unbounded_channel();
         let broker = Broker::new(hub.epoch());
@@ -90,20 +98,19 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 broker,
             }),
             due_tx,
-            due_rx: std::sync::Mutex::new(Some(due_rx)),
+            inbox: std::sync::Mutex::new(Some((due_rx, changes))),
         })
     }
 
     /// Reads Engine reports, due timers and network changes until `reports`
     /// closes. Call once: retries and prompt deadlines only fire while it runs.
     pub async fn run(self: Arc<Self>, mut reports: mpsc::UnboundedReceiver<Report>) {
-        let mut due = self
-            .due_rx
+        let (mut due, mut changes) = self
+            .inbox
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
             .expect("Tunnels::run called once");
-        let mut changes = self.platform.network_changes();
         loop {
             tokio::select! {
                 Some(due) = due.recv() => match due {
@@ -176,6 +183,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             tunnel: Tunnel::new(id.clone(), spec),
             tun: None,
             entries: Vec::new(),
+            pin: None,
             plan: None,
             requested_by: Some(conn),
             secrets: Secrets::default(),
@@ -396,15 +404,50 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         }
     }
 
-    /// Network changed: reset backoff, retry reconnecting Tunnels at once.
+    /// Network changed: move Gateway pins to the new uplink, reset backoff,
+    /// retry reconnecting Tunnels at once.
     pub async fn network_changed(&self) {
-        let up = matches!(self.platform.uplink().await, Ok(Some(_)));
+        let uplink = self.platform.uplink().await.ok().flatten();
+        let up = uplink.is_some();
         let mut guard = self.state.lock().await;
         let st = &mut *guard;
         st.network_up = up;
+        if let Some(uplink) = &uplink {
+            self.move_pins(st, uplink).await;
+        }
         let ids: Vec<TunnelId> = st.slots.keys().cloned().collect();
         for id in &ids {
             self.drive(st, id, Input::Network { up }).await;
+        }
+    }
+
+    /// Old pin out first: the kernel holds one unscoped route per host, and
+    /// the old uplink is no use anymore. No uplink → pins stay (caller).
+    async fn move_pins(&self, st: &mut State, uplink: &Uplink) {
+        let moving: Vec<(TunnelId, Route, Entry)> = st
+            .slots
+            .iter()
+            .filter_map(|(id, slot)| {
+                let (old, entry) = slot.pin.clone()?;
+                let new = Route::gateway_pin(old.dest.addr(), uplink);
+                (new != old).then(|| (id.clone(), new, entry))
+            })
+            .collect();
+        for (id, new, old) in moving {
+            if let Err(e) = st.journal.remove(&self.platform, old).await {
+                tracing::warn!(tunnel = %id.0, error = %e, "old Gateway pin kept in journal");
+            }
+            let pin = match st.journal.add_route(&self.platform, &new).await {
+                Ok(entry) => Some((new, entry)),
+                Err(JournalError::Platform(PlatformError::AlreadyExists(_))) => None,
+                Err(e) => {
+                    tracing::warn!(tunnel = %id.0, error = %e, "Gateway pin move failed");
+                    None
+                }
+            };
+            if let Some(slot) = st.slots.get_mut(&id) {
+                slot.pin = pin;
+            }
         }
     }
 
@@ -491,10 +534,11 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             )));
         };
         self.revert(st, id, false).await;
+        let pin = add_pin(&mut st.journal, &self.platform, id, plan.gateway_addr).await?;
         let mut entries = Vec::new();
         let added = add_all(&mut st.journal, &self.platform, &tun, &plan, &mut entries).await;
         if let Err(e) = added {
-            for entry in entries.into_iter().rev() {
+            for entry in entries.into_iter().rev().chain(pin.map(|(_, e)| e)) {
                 if let Err(e) = st.journal.remove(&self.platform, entry).await {
                     tracing::warn!(tunnel = %id.0, error = %e, "rollback failed; kept in journal");
                 }
@@ -503,6 +547,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         }
         let slot = st.slots.get_mut(id).expect("driven Tunnel exists");
         slot.entries = entries;
+        slot.pin = pin;
         slot.plan = Some(plan);
         Ok(())
     }
@@ -513,17 +558,48 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             return;
         };
         let entries = std::mem::take(&mut slot.entries);
+        let pin = slot.pin.take().map(|(_, entry)| entry);
         slot.plan = None;
         let tun = if tun {
             slot.tun.take().map(|(_, entry)| entry)
         } else {
             None
         };
-        for entry in entries.into_iter().rev().chain(tun) {
+        for entry in entries.into_iter().rev().chain(pin).chain(tun) {
             if let Err(e) = st.journal.remove(&self.platform, entry).await {
                 tracing::warn!(tunnel = %id.0, error = %e, "revert failed; kept in journal");
             }
         }
+    }
+}
+
+/// Host pin to an IPv4 Gateway through the uplink. A route someone else
+/// installed for that host stays theirs: no pin, nothing journalled.
+async fn add_pin<P: Platform>(
+    journal: &mut Journal,
+    platform: &P,
+    id: &TunnelId,
+    gateway: Option<IpAddr>,
+) -> Result<Option<(Route, Entry)>, JournalError> {
+    let gateway = match gateway {
+        Some(IpAddr::V4(v4)) => IpAddr::V4(v4),
+        Some(IpAddr::V6(_)) => {
+            tracing::warn!(tunnel = %id.0, "IPv6 Gateway: no host pin (IPv4 uplinks only)");
+            return Ok(None);
+        }
+        None => {
+            tracing::warn!(tunnel = %id.0, "Engine reported no Gateway address: no host pin");
+            return Ok(None);
+        }
+    };
+    let Ok(Some(uplink)) = platform.uplink().await else {
+        return Ok(None);
+    };
+    let route = Route::gateway_pin(gateway, &uplink);
+    match journal.add_route(platform, &route).await {
+        Ok(entry) => Ok(Some((route, entry))),
+        Err(JournalError::Platform(PlatformError::AlreadyExists(_))) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

@@ -204,6 +204,7 @@ pub fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> Connect
 pub fn pushed(routes: &[&str], domains: &[&str]) -> Pushed {
     Pushed {
         gateway: Some("vpn.example.net".into()),
+        gateway_addr: None,
         addresses: nets(&["10.255.0.2/24"]),
         routes: nets(routes),
         dns_servers: vec!["10.255.0.1".parse().expect("ip")],

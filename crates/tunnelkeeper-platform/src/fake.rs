@@ -196,7 +196,8 @@ impl Platform for FakePlatform {
         self.run(Op::AddRoute, |inner| {
             let s = &mut inner.state;
             s.require_iface(route.iface())?;
-            if !s.routes.insert(route.clone()) {
+            // Like the kernel: one route per destination, whatever its next hop.
+            if s.routes.iter().any(|r| r.dest == route.dest) || !s.routes.insert(route.clone()) {
                 return Err(PlatformError::AlreadyExists(format!("route {route:?}")));
             }
             Ok(())

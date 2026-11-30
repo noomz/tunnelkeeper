@@ -1,6 +1,6 @@
-//! `daemon run`: bump the epoch, load the Profile store and watch it, bind
-//! the socket, serve (§C.arch, §C.api, §C.profile). Tunnels and the journal
-//! revert on start join once a real Platform exists (T18, T19).
+//! `daemon run`: bump the epoch, revert what an earlier run left applied
+//! (macOS; Linux joins with T19), load the Profile store and watch it, bind
+//! the socket, serve (§C.arch, §C.api, §C.profile). Tunnels join with T22.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +36,8 @@ pub enum RunError {
     Epoch(EpochError),
     /// The socket group does not exist.
     NoGroup(String),
+    /// The state journal could not be read or written.
+    Journal(std::io::Error),
     Profiles(std::io::Error),
     Watch(notify::Error),
     Io(std::io::Error),
@@ -46,6 +48,7 @@ impl std::fmt::Display for RunError {
         match self {
             Self::Epoch(e) => e.fmt(f),
             Self::NoGroup(g) => write!(f, "group {g:?} does not exist; the package creates it"),
+            Self::Journal(e) => write!(f, "state journal: {e}"),
             Self::Profiles(e) => write!(f, "profile store: {e}"),
             Self::Watch(e) => write!(f, "profile store watch: {e}"),
             Self::Io(e) => write!(f, "socket: {e}"),
@@ -63,6 +66,8 @@ pub async fn run(config: Config) -> Result<(), RunError> {
         Err(e) => return Err(RunError::Io(e.into())),
     };
     let epoch = epoch::bump(&config.state_dir).map_err(RunError::Epoch)?;
+    #[cfg(target_os = "macos")]
+    revert_leftovers(&config.state_dir, &tunnelkeeper_platform::MacOs::new()).await?;
     let hub = Arc::new(Hub::new(epoch));
     // Loaded before the socket exists, so the first snapshot lists them.
     let store = Arc::new(Store::open(&config.profiles, hub.clone()).map_err(RunError::Profiles)?);
@@ -74,4 +79,26 @@ pub async fn run(config: Config) -> Result<(), RunError> {
     tokio::spawn(async move { follower.follow(events).await });
     server::serve(listener, hub, daemon, Limits::default()).await;
     Ok(())
+}
+
+/// V1: nothing an earlier run applied survives this start. A failed revert
+/// stays in the journal and is tried again next start.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn revert_leftovers<P: tunnelkeeper_platform::Platform>(
+    state_dir: &std::path::Path,
+    platform: &P,
+) -> Result<crate::journal::Journal, RunError> {
+    let (journal, cleanup) = crate::journal::Journal::open(&state_dir.join("journal"), platform)
+        .await
+        .map_err(RunError::Journal)?;
+    tracing::info!(
+        reverted = cleanup.reverted,
+        kept = cleanup.kept.len(),
+        skipped_lines = cleanup.skipped_lines,
+        "state journal: earlier run reverted"
+    );
+    for (applied, e) in &cleanup.kept {
+        tracing::warn!(?applied, error = %e, "revert failed; kept for next start");
+    }
+    Ok(journal)
 }

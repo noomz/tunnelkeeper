@@ -17,8 +17,8 @@ use tunnelkeeper_api::wire::{Engine, EngineState, Event, FailReason, TunnelState
 use tunnelkeeper_daemon::backoff::{BUDGET, Backoff};
 use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Report};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
-use tunnelkeeper_platform::DnsScope;
 use tunnelkeeper_platform::fake::{Op, default_uplink};
+use tunnelkeeper_platform::{DnsScope, Platform, Route, Uplink};
 
 #[tokio::test(start_paused = true)]
 async fn admission_rules() {
@@ -419,4 +419,67 @@ fn backoff_schedule_and_budget() {
         b.fail(t0 + BUDGET * 2 - Duration::from_secs(1), true, 0.0),
         Some(Duration::from_secs(2))
     );
+}
+
+/// §C.arch T18: Gateway host pin through the uplink, journalled with the
+/// Tunnel's routes, moved (old out, new in) on network change.
+#[tokio::test(start_paused = true)]
+async fn gateway_pin_moves_on_network_change() {
+    let gw = "203.0.113.10".parse().expect("ip");
+    let pin = |up: &Uplink| Route::gateway_pin(gw, up);
+    let mut full = pushed(&["0.0.0.0/0"], &[]);
+    full.gateway_addr = Some(gw);
+    let wifi = Uplink {
+        iface: "en1".into(),
+        gateway: "198.51.100.1".parse().expect("ip"),
+    };
+
+    let h = H::new().await;
+    h.os.set_uplink(Some(default_uplink()));
+    let id = h.up(spec("a", None, &[]), full.clone()).await;
+    assert!(h.os.state().routes.contains(&pin(&default_uplink())));
+    assert!(h.routes_into("0.0.0.0/0"));
+
+    h.os.set_uplink(Some(wifi.clone()));
+    wait(0.01).await;
+    let routes = h.os.state().routes;
+    assert!(
+        routes.contains(&pin(&wifi)),
+        "moved to the new uplink: {routes:#?}"
+    );
+    assert!(!routes.contains(&pin(&default_uplink())), "old pin gone");
+    assert_eq!(h.info(&id).await.state, TunnelState::Up);
+
+    // Network gone: the pin stays where it was.
+    h.os.set_uplink(None);
+    wait(0.01).await;
+    assert!(h.os.state().routes.contains(&pin(&wifi)));
+
+    h.tunnels.disconnect(&id).await.expect("disconnect");
+    assert!(h.os.is_clean(), "pin reverted with the Tunnel");
+
+    // The user's own route to the Gateway stays theirs.
+    let h = H::new().await;
+    h.os.set_uplink(Some(default_uplink()));
+    let theirs = pin(&default_uplink());
+    h.os.add_route(&theirs).await.expect("user route");
+    let id = h.up(spec("a", None, &[]), full.clone()).await;
+    h.tunnels.disconnect(&id).await.expect("disconnect");
+    assert_eq!(
+        h.os.state().routes.into_iter().collect::<Vec<_>>(),
+        vec![theirs]
+    );
+
+    // No Gateway address, or an IPv6 one: no pin, Tunnel still comes up.
+    for addr in [None, Some("2001:db8::10".parse().expect("ip"))] {
+        let h = H::new().await;
+        h.os.set_uplink(Some(default_uplink()));
+        let mut p = full.clone();
+        p.gateway_addr = addr;
+        h.up(spec("a", None, &[]), p).await;
+        assert!(
+            h.os.state().routes.iter().all(|r| r.dest.addr() != gw),
+            "{addr:?}: no pin"
+        );
+    }
 }

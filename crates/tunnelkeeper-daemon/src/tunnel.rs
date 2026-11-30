@@ -55,6 +55,8 @@ pub struct Plan {
     pub addresses: Vec<IpNet>,
     pub dns_servers: Vec<IpAddr>,
     pub gateway: Option<String>,
+    /// Host pin target (§C.arch T18).
+    pub gateway_addr: Option<IpAddr>,
 }
 
 impl Plan {
@@ -67,6 +69,7 @@ impl Plan {
             addresses: pushed.addresses,
             dns_servers: spec.dns_servers.clone().unwrap_or(pushed.dns_servers),
             gateway: pushed.gateway,
+            gateway_addr: pushed.gateway_addr,
         }
     }
 }
