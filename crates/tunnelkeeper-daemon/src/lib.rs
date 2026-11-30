@@ -3,11 +3,12 @@
 
 pub mod admission;
 pub mod backoff;
+pub mod daemon;
 pub mod engine;
 pub mod epoch;
 pub mod hub;
-pub mod interim;
 pub mod journal;
+pub mod profiles;
 pub mod prompts;
 pub mod run;
 pub mod secrets;
