@@ -103,7 +103,13 @@ pub fn hint(
     membership: impl FnOnce() -> Membership,
 ) -> Option<String> {
     match (os, kind?) {
-        (_, ErrorKind::PermissionDenied) => Some(match membership() {
+        (Os::MacOs, ErrorKind::PermissionDenied) => Some(match membership() {
+            Membership::Missing(user) => {
+                format!("You are not in the {GROUP} group: an administrator must add {user} to it.")
+            }
+            _ => format!("Permission denied: the socket belongs to group {GROUP}."),
+        }),
+        (Os::Linux, ErrorKind::PermissionDenied) => Some(match membership() {
             Membership::Missing(user) => format!(
                 "You are not in the {GROUP} group. Run:\n  sudo usermod -aG {GROUP} {user}\nthen log out and back in."
             ),
@@ -143,6 +149,15 @@ mod tests {
             h.contains("log out and back in") && !h.contains("usermod"),
             "{h}"
         );
+    }
+
+    #[test]
+    fn macos_group_hint_has_no_usermod() {
+        let h = hint(Os::MacOs, Some(ErrorKind::PermissionDenied), || {
+            Membership::Missing("alice".into())
+        })
+        .unwrap();
+        assert!(h.contains("add alice") && !h.contains("usermod"), "{h}");
     }
 
     #[test]

@@ -66,7 +66,6 @@ fn read_line(secret: bool) -> Line {
     let read = stdin.lock().read_line(&mut line);
     if echo_off {
         echo(true);
-        eprintln!();
     }
     if read? == 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
