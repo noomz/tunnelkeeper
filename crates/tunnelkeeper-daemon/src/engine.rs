@@ -1,7 +1,7 @@
 //! What an Engine adapter reports to the Tunnel state machine, and the
 //! trait the driver starts and stops Engine sessions through (§C.arch).
-//! [`EngineSet`] routes to the adapters (charon: T23; openvpn2, openconnect:
-//! T24, T25); tests use a scripted fake.
+//! [`EngineSet`] routes to the adapters (charon: T23, openvpn2: T24,
+//! openconnect: T25); tests use a scripted fake.
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -12,6 +12,7 @@ use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, Tunn
 use tokio::sync::mpsc;
 
 use crate::charon::Charon;
+use crate::openvpn::Openvpn2;
 use crate::tunnel::ConnectSpec;
 
 /// How an adapter classifies a failure. Only `Transport` reconnects (V3, V4).
@@ -103,6 +104,10 @@ pub trait Engines: Send + Sync + 'static {
     /// Stop the session for `id`. A no-op when none runs.
     fn stop(&self, id: &TunnelId) -> impl Future<Output = ()> + Send;
 
+    /// Transport failure: keep the session paused for the next `start`, or
+    /// stop it when the Engine cannot keep one (§C.arch T24, B14).
+    fn hold(&self, id: &TunnelId) -> impl Future<Output = ()> + Send;
+
     /// The answer to the Tunnel's open prompt, by move. The Daemon keeps
     /// only reusable fields, locked, in the Tunnel's secret store (V7). A
     /// `notice` gets empty values, also when it times out.
@@ -113,21 +118,36 @@ pub trait Engines: Send + Sync + 'static {
 /// only enqueue (the driver holds the Tunnels lock, §C.arch T23).
 pub struct EngineSet {
     charon: Charon,
+    openvpn: Openvpn2,
     reports: mpsc::UnboundedSender<Report>,
+    /// Which Engine carries each started Tunnel: answers go to that
+    /// adapter only.
+    carriers: std::sync::Mutex<std::collections::BTreeMap<TunnelId, Engine>>,
 }
 
 impl EngineSet {
-    pub fn new(charon: Charon, reports: mpsc::UnboundedSender<Report>) -> Self {
-        Self { charon, reports }
+    pub fn new(charon: Charon, openvpn: Openvpn2, reports: mpsc::UnboundedSender<Report>) -> Self {
+        Self {
+            charon,
+            openvpn,
+            reports,
+            carriers: Default::default(),
+        }
+    }
+
+    fn carriers(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<TunnelId, Engine>> {
+        self.carriers.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
 impl Engines for EngineSet {
-    async fn start(&self, id: &TunnelId, spec: &ConnectSpec, _tun: &str) {
+    async fn start(&self, id: &TunnelId, spec: &ConnectSpec, tun: &str) {
+        self.carriers().insert(id.clone(), spec.engine);
         match spec.engine {
             Engine::Charon => self.charon.start(id, spec),
-            Engine::Openvpn2 | Engine::Openconnect => {
-                tracing::warn!(tunnel = %id.0, engine = ?spec.engine, "Engine adapter not built yet (T24, T25)");
+            Engine::Openvpn2 => self.openvpn.start(id, spec, tun),
+            Engine::Openconnect => {
+                tracing::warn!(tunnel = %id.0, "openconnect adapter not built yet (T25)");
                 let _ = self.reports.send(Report::Tunnel {
                     id: id.clone(),
                     event: EngineEvent::Failed(FailureClass::Unclassified),
@@ -136,12 +156,26 @@ impl Engines for EngineSet {
         }
     }
 
-    /// Only charon has sessions; it ignores Tunnels it does not carry.
+    /// Each adapter ignores Tunnels it does not carry.
     async fn stop(&self, id: &TunnelId) {
+        self.carriers().remove(id);
         self.charon.stop(id);
+        self.openvpn.stop(id);
     }
 
+    /// charon keeps no session across a transport failure: hold = stop.
+    /// openvpn stays held with its tun (B14).
+    async fn hold(&self, id: &TunnelId) {
+        self.charon.stop(id);
+        self.openvpn.hold(id);
+    }
+
+    /// Only the adapter carrying `id` gets the values (moved, V7).
     async fn answer(&self, id: &TunnelId, values: AnswerValues) {
-        self.charon.answer(id, values);
+        let carrier = self.carriers().get(id).copied();
+        match carrier {
+            Some(Engine::Openvpn2) => self.openvpn.answer(id, values),
+            _ => self.charon.answer(id, values),
+        }
     }
 }

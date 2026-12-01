@@ -18,6 +18,7 @@ use crate::epoch::{self, EpochError};
 use crate::hub::Hub;
 use crate::journal::Journal;
 use crate::launcher::Launcher;
+use crate::openvpn::{self, Openvpn2};
 use crate::profiles::{self, Store};
 use crate::server::{self, Limits};
 use crate::tunnels::Tunnels;
@@ -101,17 +102,22 @@ async fn serve<P: Platform>(
         .parent()
         .unwrap_or(Path::new("/var/run/tunnelkeeper"))
         .to_owned();
-    let launcher = Launcher::for_this_process(&runtime_dir);
+    let launcher = Arc::new(Launcher::for_this_process(&runtime_dir));
     let (reports_tx, reports) = mpsc::unbounded_channel();
     let charon = Charon::spawn(
-        Arc::new(launcher),
+        launcher.clone(),
         charon::Config::new(&runtime_dir),
+        reports_tx.clone(),
+    );
+    let openvpn = Openvpn2::spawn(
+        launcher,
+        openvpn::Config::new(&runtime_dir),
         reports_tx.clone(),
     );
     let mut jitter = Jitter::new(seed());
     let tunnels = Tunnels::new(
         platform,
-        EngineSet::new(charon, reports_tx),
+        EngineSet::new(charon, openvpn, reports_tx),
         hub.clone(),
         journal,
         move || jitter.sample(),

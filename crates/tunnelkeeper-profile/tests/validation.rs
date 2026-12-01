@@ -438,3 +438,19 @@ fn names() {
         assert!(validate_name(name).is_err(), "{name}");
     }
 }
+
+/// T24: `client_cert` is an optional bool (default false); the cert and
+/// key themselves never sit in the Profile (V15).
+#[test]
+fn ovpn_client_cert_flag() {
+    let flag = |p: &Profile| match &p.settings {
+        Settings::Openvpn(s) => s.client_cert,
+        _ => unreachable!(),
+    };
+    let base = "client\nremote vpn.example.com";
+    assert!(!flag(&ok(&openvpn_toml(base))));
+    let with = openvpn_toml(base).replace("[openvpn]\n", "[openvpn]\nclient_cert = true\n");
+    assert!(flag(&ok(&with)));
+    let bad = openvpn_toml(base).replace("[openvpn]\n", "[openvpn]\nclient_cert = \"yes\"\n");
+    has(&errs(&bad), "openvpn.client_cert", "true or false");
+}

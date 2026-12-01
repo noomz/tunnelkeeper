@@ -184,7 +184,7 @@ async fn reconnect_only_on_transport_failure() {
     let info = h.info(&id).await;
     assert_eq!(info.state, TunnelState::Reconnecting);
     assert_eq!((info.attempt, info.retry_in_s), (Some(1), Some(2)));
-    assert_eq!(h.engines.last(&id), Some(Call::Stop));
+    assert_eq!(h.engines.last(&id), Some(Call::Hold));
 
     // Backoff 2, 4, 8 s (jitter 0): no retry before, one retry after.
     for (n, secs) in [(2, 2.0), (3, 4.0), (4, 8.0)] {

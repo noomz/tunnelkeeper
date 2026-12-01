@@ -137,6 +137,7 @@ fn ovpn_access_server_user_locked() {
     assert_eq!(offers(&i), [(Field::Username, "alice.secret".into())]);
     let p = profile(&i);
     assert_eq!(p.routes, None);
+    assert!(matches!(&p.settings, Settings::Openvpn(o) if !o.client_cert));
     let cfg = config(&p);
     assert!(cfg.contains("auth-user-pass"));
     assert!(!cfg.contains("OVPN_ACCESS_SERVER_USERNAME"));
@@ -156,7 +157,10 @@ fn ovpn_access_server_autologin_offers_cert_and_key() {
     let i = one(&text);
     let fields: Vec<Field> = i.offers.iter().map(|o| o.field).collect();
     assert_eq!(fields, [Field::Cert, Field::Key]);
-    profile(&i);
+    match &profile(&i).settings {
+        Settings::Openvpn(o) => assert!(o.client_cert, "cert offered → client_cert (T24)"),
+        _ => unreachable!(),
+    }
 }
 
 #[test]

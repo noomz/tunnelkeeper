@@ -29,12 +29,14 @@ const MAX_LINE: usize = 255;
 pub(crate) fn read(t: &Table, errs: &mut Errors) -> Option<Openvpn> {
     let mut f = Fields::new(PATH, t);
     let config = f.required_str("config", errs);
+    let client_cert = f.bool("client_cert", errs).unwrap_or(false);
     f.finish(errs);
     let config = config?;
     let remotes = check_config(&join(PATH, "config"), config, errs);
     Some(Openvpn {
         config: config.to_owned(),
         remotes,
+        client_cert,
     })
 }
 
