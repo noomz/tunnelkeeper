@@ -25,6 +25,7 @@ pub const fn deadline(kind: PromptKind) -> Duration {
         | PromptKind::Xauth
         | PromptKind::Psk
         | PromptKind::Passphrase
+        | PromptKind::Certificate
         | PromptKind::Otp => 120,
         PromptKind::Saml => 300,
         PromptKind::Notice => 60,

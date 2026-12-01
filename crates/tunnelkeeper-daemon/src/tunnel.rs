@@ -42,6 +42,8 @@ pub struct ConnectSpec {
     pub ipv6_leak: Ipv6Leak,
     /// `[ipsec]`: what the charon adapter connects with. None for other Engines.
     pub ipsec: Option<Ipsec>,
+    /// `[openvpn]`: what the openvpn2 adapter connects with. None for other Engines.
+    pub openvpn: Option<tunnelkeeper_profile::Openvpn>,
 }
 
 impl ConnectSpec {
@@ -156,6 +158,9 @@ pub enum Action {
     Publish,
     StartEngine,
     StopEngine,
+    /// Transport failure: pause the Engine until the retry. An adapter that
+    /// cannot keep its session stops it (§C.arch T24).
+    HoldEngine,
     /// Apply `plan` in place of what is applied, then answer `Applied` or `ApplyFailed`.
     Apply(Plan),
     /// Revert everything applied for the Tunnel, its tun included.
@@ -355,7 +360,7 @@ impl Tunnel {
         vec![Action::Publish]
     }
 
-    /// V4, V23: stop the Engine, keep routes + DNS, retry after backoff.
+    /// V4, V23: hold the Engine, keep routes + DNS, retry after backoff.
     fn transport_failure(&mut self, ctx: Ctx) -> Vec<Action> {
         let Some(after) = self.backoff.fail(ctx.now, ctx.network_up, ctx.jitter) else {
             return self.fail(FailReason::ReconnectExhausted);
@@ -365,11 +370,11 @@ impl Tunnel {
         if !ctx.network_up {
             // No network: the next network change retries at once.
             self.retry_in_s = None;
-            return vec![Action::StopEngine, Action::Publish];
+            return vec![Action::HoldEngine, Action::Publish];
         }
         self.retry_in_s = Some(after.as_secs_f64().ceil() as u32);
         vec![
-            Action::StopEngine,
+            Action::HoldEngine,
             Action::Publish,
             Action::ScheduleRetry {
                 after,
@@ -413,6 +418,7 @@ mod tests {
                 dns_domains: Vec::new(),
                 ipv6_leak: Ipv6Leak::Block,
                 ipsec: None,
+                openvpn: None,
             },
         )
     }
@@ -431,6 +437,24 @@ mod tests {
         inputs
             .into_iter()
             .fold(Vec::new(), |_, i| t.step(i, ctx(now)))
+    }
+
+    /// B14: a transport failure holds the Engine (openvpn keeps its utun);
+    /// giving up, failing or disconnecting stops it.
+    #[tokio::test(start_paused = true)]
+    async fn transport_failure_holds_engine() {
+        let mut t = tunnel();
+        let actions = run(&mut t, vec![Input::Failed(FailureClass::Transport)]);
+        assert!(actions.contains(&Action::HoldEngine), "{actions:?}");
+        assert!(!actions.contains(&Action::StopEngine), "{actions:?}");
+        let actions = run(&mut t, vec![Input::Disconnect]);
+        assert!(actions.contains(&Action::StopEngine), "{actions:?}");
+        let mut t = tunnel();
+        let actions = run(
+            &mut t,
+            vec![Input::Failed(FailureClass::Transport), Input::Crashed],
+        );
+        assert!(actions.contains(&Action::StopEngine), "{actions:?}");
     }
 
     /// V7: every way into `failed` wipes the Tunnel's stored secrets.

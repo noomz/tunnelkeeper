@@ -545,6 +545,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 self.engines.start(id, &slot.tunnel.spec, tun).await;
             }
             Action::StopEngine => self.engines.stop(id).await,
+            Action::HoldEngine => self.engines.hold(id).await,
             Action::Apply(plan) => {
                 return Some(match self.apply(st, id, plan).await {
                     Ok(()) => Input::Applied,

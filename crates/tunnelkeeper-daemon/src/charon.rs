@@ -33,7 +33,7 @@ use tunnelkeeper_profile::{Ike, IkeMode, Ipsec};
 use zeroize::Zeroizing;
 
 use crate::engine::{EngineEvent, FailureClass, PromptRequest, Pushed, Report};
-use crate::launcher::{Exit, Handle, Launcher, Redact, Running, Spawn};
+use crate::launcher::{Exit, Handle, Redact, Spawn, Spawner};
 use crate::tunnel::ConnectSpec;
 use crate::vici::{Client, Events, Message};
 
@@ -41,19 +41,6 @@ use crate::vici::{Client, Events, Message};
 pub const DPD_DEFAULT_S: u32 = 30;
 /// How long charon gets to open its VICI socket.
 pub const VICI_WAIT: Duration = Duration::from_secs(5);
-
-/// Starts charon processes: the launcher (V12 check) in the Daemon, a
-/// stand-in in tests.
-pub trait Spawner: Send + Sync + 'static {
-    fn spawn(&self, spawn: Spawn) -> Result<Running, String>;
-}
-
-impl Spawner for Launcher {
-    fn spawn(&self, spawn: Spawn) -> Result<Running, String> {
-        let verified = self.verify(Engine::Charon).map_err(|e| e.to_string())?;
-        verified.spawn(spawn).map_err(|e| e.to_string())
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -747,7 +734,7 @@ impl Actor {
         let redact: Redact = Arc::new(move |line: &str| redact(&secrets, line));
         let mut spawn = Spawn::new(Vec::new(), redact);
         spawn.env = vec![(OsString::from("STRONGSWAN_CONF"), conf.into_os_string())];
-        let running = self.spawner.spawn(spawn)?;
+        let running = self.spawner.spawn(Engine::Charon, spawn)?;
         let handle = running.handle;
         let deadline = tokio::time::Instant::now() + self.config.vici_wait;
         let (client, events) = loop {

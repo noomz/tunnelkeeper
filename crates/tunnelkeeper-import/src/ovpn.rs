@@ -247,7 +247,15 @@ pub(crate) fn import(text: &str, stem: &str) -> Draft {
             d.config_lines.push(i + 1);
         }
     }
-    doc.table("openvpn").text("config", &config.join("\n"));
+    let table = doc.table("openvpn");
+    // A cert or key moved to the keychain: the Daemon prompts for both.
+    if d.offers
+        .iter()
+        .any(|o| matches!(o.field, Field::Cert | Field::Key | Field::Pkcs12))
+    {
+        table.bool("client_cert", true);
+    }
+    table.text("config", &config.join("\n"));
     d.toml = Some(doc.finish());
     d
 }

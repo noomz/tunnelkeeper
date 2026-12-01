@@ -542,6 +542,19 @@ impl Verified {
     }
 }
 
+/// Starts Engine processes: the launcher (V12 check before every spawn) in
+/// the Daemon, a stand-in in tests.
+pub trait Spawner: Send + Sync + 'static {
+    fn spawn(&self, engine: Engine, spawn: Spawn) -> Result<Running, String>;
+}
+
+impl Spawner for Launcher {
+    fn spawn(&self, engine: Engine, spawn: Spawn) -> Result<Running, String> {
+        let verified = self.verify(engine).map_err(|e| e.to_string())?;
+        verified.spawn(spawn).map_err(|e| e.to_string())
+    }
+}
+
 /// A running Engine. Dropping every [`Handle`] stops it.
 pub struct Running {
     pub pid: u32,

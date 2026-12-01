@@ -260,6 +260,8 @@ pub enum PromptKind {
     Xauth,
     Psk,
     Passphrase,
+    /// Client certificate + key (secret blobs, PEM).
+    Certificate,
     Otp,
     Saml,
     Notice,

@@ -21,9 +21,9 @@ use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptKind, TunnelId};
-use tunnelkeeper_daemon::charon::{self, Charon, Config, Spawner};
+use tunnelkeeper_daemon::charon::{self, Charon, Config};
 use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Pushed, Report};
-use tunnelkeeper_daemon::launcher::{Running, Spawn, Verified};
+use tunnelkeeper_daemon::launcher::{Running, Spawn, Spawner, Verified};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_daemon::vici::{Message, Packet, read_packet};
 
@@ -45,7 +45,7 @@ struct FakeCharon {
 }
 
 impl Spawner for FakeCharon {
-    fn spawn(&self, mut spawn: Spawn) -> Result<Running, String> {
+    fn spawn(&self, _engine: Engine, mut spawn: Spawn) -> Result<Running, String> {
         let listener = tokio::net::UnixListener::bind(&self.vici).map_err(|e| e.to_string())?;
         let (tx, rx) = mpsc::unbounded_channel();
         {
@@ -551,15 +551,21 @@ async fn reconnect_reuses_secrets() {
         .unwrap();
     let config = Config::new(dir.path());
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let fake = FakeCharon {
+    let fake = Arc::new(FakeCharon {
         vici: config.vici_path(),
         seen: seen.clone(),
-    };
+    });
     let (reports_tx, reports) = mpsc::unbounded_channel();
-    let charon = Charon::spawn(Arc::new(fake), config, reports_tx.clone());
+    let charon = Charon::spawn(fake.clone(), config, reports_tx.clone());
+    // Never started here: every Tunnel of this test is IPsec.
+    let openvpn = tunnelkeeper_daemon::openvpn::Openvpn2::spawn(
+        fake,
+        tunnelkeeper_daemon::openvpn::Config::new(dir.path()),
+        reports_tx.clone(),
+    );
     let tunnels = Tunnels::new(
         os.clone(),
-        EngineSet::new(charon, reports_tx),
+        EngineSet::new(charon, openvpn, reports_tx),
         hub.clone(),
         journal,
         || 0.0,

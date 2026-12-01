@@ -116,6 +116,9 @@ pub struct Openvpn {
     pub config: String,
     /// Its `remote` lines, in order.
     pub remotes: Vec<Remote>,
+    /// The Tunnel needs a client certificate + key, prompted at connect
+    /// (never in the Profile, V15).
+    pub client_cert: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

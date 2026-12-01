@@ -24,6 +24,7 @@ use tunnelkeeper_profile::{Ike, IkeMode, Ipsec, Ipv6Leak};
 pub enum Call {
     Start,
     Stop,
+    Hold,
     Answer,
 }
 
@@ -68,6 +69,13 @@ impl Engines for FakeEngines {
             .lock()
             .expect("lock")
             .push((Call::Stop, id.clone()));
+    }
+
+    async fn hold(&self, id: &TunnelId) {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push((Call::Hold, id.clone()));
     }
 
     async fn answer(&self, id: &TunnelId, values: AnswerValues) {
@@ -201,6 +209,7 @@ pub fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> Connect
         dns_domains: domains.iter().map(|d| (*d).into()).collect(),
         ipv6_leak: Ipv6Leak::Block,
         ipsec: None,
+        openvpn: None,
     }
 }
 
@@ -224,6 +233,7 @@ pub fn ipsec_spec(profile: &str, remote_id: Option<&str>) -> ConnectSpec {
     ConnectSpec {
         engine: Engine::Charon,
         ipsec: Some(ipsec_settings(remote_id)),
+        openvpn: None,
         ..spec(profile, None, &[])
     }
 }

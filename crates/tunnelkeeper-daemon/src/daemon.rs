@@ -191,5 +191,9 @@ pub fn connect_spec(name: String, profile: &Profile, rev: String) -> ConnectSpec
             Settings::Ipsec(ipsec) => Some(ipsec.clone()),
             _ => None,
         },
+        openvpn: match &profile.settings {
+            Settings::Openvpn(openvpn) => Some(openvpn.clone()),
+            _ => None,
+        },
     }
 }

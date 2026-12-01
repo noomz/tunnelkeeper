@@ -14,6 +14,11 @@ impl Doc {
         self
     }
 
+    pub fn bool(&mut self, key: &str, value: bool) -> &mut Self {
+        let _ = writeln!(self.out, "{key} = {value}");
+        self
+    }
+
     pub fn int(&mut self, key: &str, value: i64) -> &mut Self {
         let _ = writeln!(self.out, "{key} = {value}");
         self
