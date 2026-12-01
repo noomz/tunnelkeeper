@@ -603,3 +603,113 @@ async fn import_print_and_validate_offline() {
     assert_eq!(out.code, Some(1));
     assert!(out.stderr.contains("username"), "{}", out.stderr);
 }
+
+/// Collects a child's stderr lines as they come.
+fn collect_stderr(child: &mut Child) -> std::sync::Arc<std::sync::Mutex<String>> {
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let b = buf.clone();
+    tokio::spawn(async move {
+        while let Ok(Some(l)) = lines.next_line().await {
+            let mut s = b.lock().unwrap();
+            s.push_str(&l);
+            s.push('\n');
+        }
+    });
+    buf
+}
+
+async fn wait_for(buf: &std::sync::Mutex<String>, needle: &str) {
+    tokio::time::timeout(WAIT, async {
+        while !buf.lock().unwrap().contains(needle) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("stderr never showed {needle:?}: {}", buf.lock().unwrap()));
+}
+
+/// A prompt that closes mid-read leaves that read pending; the next prompt
+/// waits until its line came back and was dropped, so that line never
+/// answers it (and a secret is never typed into an echoing read).
+#[tokio::test]
+async fn closed_prompt_read_never_answers_next_prompt() {
+    let fake = Fake::new();
+    let mut child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let err = collect_stderr(&mut child);
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    let mut otp = password_prompt(1, 7);
+    otp.kind = PromptKind::Otp;
+    otp.fields = vec![field("code", false)];
+    peer.event(1, Event::Prompt(otp)).await;
+    wait_for(&err, "one-time code needed").await;
+    peer.event(
+        2,
+        Event::PromptClosed {
+            id: PromptId::new(1, 1),
+            outcome: PromptOutcome::Answered,
+            by: Some(99),
+        },
+    )
+    .await;
+    peer.event(3, Event::Prompt(password_prompt(2, 7))).await;
+    wait_for(&err, "press Enter to continue").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !err.lock().unwrap().contains("password needed"),
+        "shown too early"
+    );
+    stdin.write_all(b"typed-for-old-prompt\n").await.unwrap();
+    wait_for(&err, "password needed").await;
+    stdin.write_all(b"alice\nsecret-two\n").await.unwrap();
+    let req = peer.request().await;
+    let Command::Answer { prompt, values } = &req.command else {
+        panic!("expected answer, got {:?}", req.command);
+    };
+    assert_eq!(prompt, &PromptId::new(1, 2));
+    assert_eq!(values.0["username"], "alice");
+    assert_eq!(values.0["password"], "secret-two");
+    peer.reply(Reply::ok(req.id)).await;
+    peer.event(4, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0));
+    assert_eq!(peer.recv().await, None);
+}
+
+/// V32 (Client check): a SAML `login_url` that is not https is refused;
+/// no answer is ever sent.
+#[tokio::test]
+async fn saml_non_https_never_answered() {
+    let fake = Fake::new();
+    let mut child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"SVPNCOOKIE=v\n")
+        .await
+        .unwrap();
+    let err = collect_stderr(&mut child);
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    let saml = PromptInfo {
+        id: PromptId::new(1, 1),
+        tunnel: TunnelId::new(1, 1),
+        kind: PromptKind::Saml,
+        fields: vec![field("cookie", true)],
+        login_url: Some("http://gw.example.com/remote/saml/start".into()),
+        expires_in_s: 300,
+        requested_by: Some(7),
+    };
+    peer.event(1, Event::Prompt(saml)).await;
+    wait_for(&err, "not https").await;
+    let mut failed = tunnel(1, TunnelState::Failed);
+    failed.reason = Some(FailReason::AuthNeeded);
+    peer.event(2, Event::Tunnel(failed)).await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(1));
+    assert_eq!(peer.recv().await, None, "no answer sent");
+}

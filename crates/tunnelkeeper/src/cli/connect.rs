@@ -116,6 +116,11 @@ struct Session {
     active: Option<Active>,
     /// Own prompts already handled, so a lagging mirror never re-asks them.
     done: HashSet<PromptId>,
+    /// Read left pending by a prompt that closed meanwhile. The reader
+    /// thread serves reads in order, so the next prompt is shown only after
+    /// this line comes back (and is dropped): else the user's answer to it
+    /// would land in the old read, maybe with echo on for a secret.
+    stale: Option<u64>,
 }
 
 impl Session {
@@ -125,6 +130,7 @@ impl Session {
             last: None,
             active: None,
             done: HashSet::new(),
+            stale: None,
         }
     }
 
@@ -243,14 +249,24 @@ impl Session {
     }
 
     fn start(&mut self, p: PromptInfo, reader: &mut Reader) {
-        eprintln!("{}: {}", self.id, title(p.kind));
-        let mut a = Active {
+        self.active = Some(Active {
             prompt: p,
             field: 0,
             values: AnswerValues::default(),
             tag: None,
             sent: false,
+        });
+        if self.stale.is_none() {
+            self.show(reader);
+        }
+    }
+
+    /// Prints the active prompt and asks its first field.
+    fn show(&mut self, reader: &mut Reader) {
+        let Some(mut a) = self.active.take() else {
+            return;
         };
+        eprintln!("{}: {}", self.id, title(a.prompt.kind));
         if a.prompt.kind == PromptKind::Saml {
             match a.prompt.login_url.as_deref() {
                 Some(u) if u.starts_with("https://") => {
@@ -278,6 +294,11 @@ impl Session {
         line: Line,
         reader: &mut Reader,
     ) -> Option<(PromptId, AnswerValues)> {
+        if self.stale == Some(tag) {
+            self.stale = None;
+            self.show(reader);
+            return None;
+        }
         let a = self.active.as_mut().filter(|a| a.tag == Some(tag))?;
         a.tag = None;
         let line = match line {
@@ -373,6 +394,7 @@ impl Session {
             None => "closed",
         };
         if a.tag.is_some() {
+            self.stale = a.tag;
             eprintln!();
             eprintln!("Prompt {why}; press Enter to continue.");
         } else {
