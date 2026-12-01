@@ -592,7 +592,10 @@ fn prepare_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Next line, CR/LF stripped; None at EOF. Cancel-safe: a partial line
 /// stays in `buf`. A line past [`MAX_LINE`] is cut there.
-async fn next_line<R: AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Option<String> {
+pub(crate) async fn next_line<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    buf: &mut Vec<u8>,
+) -> Option<String> {
     loop {
         let chunk = r.fill_buf().await.ok()?;
         if chunk.is_empty() {

@@ -402,6 +402,14 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                     slot.secrets.confirmed();
                 }
                 let input = match event {
+                    EngineEvent::TunReset => {
+                        // B16/B20: what was applied died with the old tun;
+                        // the next Configured must apply in full.
+                        if let Some(slot) = st.slots.get_mut(&id) {
+                            slot.plan = None;
+                        }
+                        return;
+                    }
                     EngineEvent::Prompt(req) => self.prompt(st, &id, req).await,
                     EngineEvent::Reauth => Input::Reauth,
                     EngineEvent::Resumed => Input::Resumed,

@@ -8,4 +8,7 @@
 //! gateway choice, hook report → [`Pushed`](crate::engine::Pushed),
 //! failure classification, redaction.
 
+pub mod actor;
 pub mod codec;
+
+pub use actor::{Config, Openconnect};

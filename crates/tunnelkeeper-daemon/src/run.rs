@@ -18,6 +18,7 @@ use crate::epoch::{self, EpochError};
 use crate::hub::Hub;
 use crate::journal::Journal;
 use crate::launcher::Launcher;
+use crate::openconnect::{self, Openconnect};
 use crate::openvpn::{self, Openvpn2};
 use crate::profiles::{self, Store};
 use crate::server::{self, Limits};
@@ -110,14 +111,15 @@ async fn serve<P: Platform>(
         reports_tx.clone(),
     );
     let openvpn = Openvpn2::spawn(
-        launcher,
+        launcher.clone(),
         openvpn::Config::new(&runtime_dir),
         reports_tx.clone(),
     );
+    let openconnect = Openconnect::spawn(launcher, openconnect::Config::new(), reports_tx);
     let mut jitter = Jitter::new(seed());
     let tunnels = Tunnels::new(
         platform,
-        EngineSet::new(charon, openvpn, reports_tx),
+        EngineSet::new(charon, openvpn, openconnect),
         hub.clone(),
         journal,
         move || jitter.sample(),
