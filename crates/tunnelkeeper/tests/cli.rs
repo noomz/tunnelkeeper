@@ -1,0 +1,605 @@
+//! L0: the CLI binary against a scripted fake Daemon on a Unix socket
+//! (T26, I.cli). V24 at the Client end: Ctrl-C detaches without sending
+//! `disconnect`. Prompts: only the CLI's own `requested_by`, re-asked on
+//! `answer_invalid`, secrets never echoed to output (V6).
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::process::{Child, Command as Proc};
+use tunnelkeeper_api::codec::{CLIENT_FRAME_MAX, DAEMON_FRAME_MAX, read_msg, write_msg};
+use tunnelkeeper_api::error::{ApiError, ErrorCode};
+use tunnelkeeper_api::wire::*;
+
+const EXE: &str = env!("CARGO_BIN_EXE_tunnelkeeper");
+const WAIT: Duration = Duration::from_secs(20);
+const OVPN: &str = "version = 1\nprotocol = \"openvpn\"\n[openvpn]\nconfig = '''\nclient\ndev tun\nremote vpn.example.com 1194\n'''\n";
+
+struct Fake {
+    dir: TempDir,
+    path: PathBuf,
+    listener: UnixListener,
+}
+
+impl Fake {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tk.sock");
+        let listener = UnixListener::bind(&path).expect("bind");
+        Self {
+            dir,
+            path,
+            listener,
+        }
+    }
+
+    /// Accepts one Client, reads its hello, sends `snapshot`.
+    async fn accept(&self, snapshot: Snapshot) -> Peer {
+        let (stream, _) = tokio::time::timeout(WAIT, self.listener.accept())
+            .await
+            .expect("CLI never connected")
+            .expect("accept");
+        let mut peer = Peer::new(stream);
+        match peer.recv().await {
+            Some(ClientMsg::Hello(h)) => assert_eq!(h.v, API_VERSION),
+            other => panic!("expected hello, got {other:?}"),
+        }
+        peer.send(DaemonMsg::Snapshot(snapshot)).await;
+        peer
+    }
+
+    fn cli(&self, args: &[&str]) -> Proc {
+        cli_at(&self.path, args)
+    }
+}
+
+fn cli_at(socket: &Path, args: &[&str]) -> Proc {
+    let mut c = Proc::new(EXE);
+    c.args(args)
+        .env("TUNNELKEEPER_SOCKET", socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    c
+}
+
+struct Peer {
+    r: BufReader<OwnedReadHalf>,
+    w: OwnedWriteHalf,
+    partial: Vec<u8>,
+}
+
+impl Peer {
+    fn new(s: UnixStream) -> Self {
+        let (r, w) = s.into_split();
+        Self {
+            r: BufReader::new(r),
+            w,
+            partial: Vec::new(),
+        }
+    }
+
+    async fn recv(&mut self) -> Option<ClientMsg> {
+        tokio::time::timeout(
+            WAIT,
+            read_msg(&mut self.r, CLIENT_FRAME_MAX, &mut self.partial),
+        )
+        .await
+        .expect("CLI went quiet")
+        .ok()
+        .flatten()
+    }
+
+    async fn request(&mut self) -> Request {
+        match self.recv().await {
+            Some(ClientMsg::Request(r)) => r,
+            other => panic!("expected request, got {other:?}"),
+        }
+    }
+
+    async fn send(&mut self, msg: DaemonMsg) {
+        write_msg(&mut self.w, &msg, DAEMON_FRAME_MAX)
+            .await
+            .expect("send");
+    }
+
+    async fn reply(&mut self, r: Reply) {
+        self.send(DaemonMsg::Reply(r)).await;
+    }
+
+    async fn event(&mut self, seq: u64, event: Event) {
+        self.send(DaemonMsg::Event(EventFrame { seq, event })).await;
+    }
+}
+
+fn snapshot(conn: u64, tunnels: Vec<TunnelInfo>, prompts: Vec<PromptInfo>) -> Snapshot {
+    Snapshot {
+        api: API_VERSION,
+        epoch: 1,
+        seq: 0,
+        conn,
+        uid: 501,
+        tunnels,
+        prompts,
+        profiles: vec![],
+    }
+}
+
+fn tunnel(n: u64, state: TunnelState) -> TunnelInfo {
+    TunnelInfo {
+        id: TunnelId::new(1, n),
+        profile: "office".into(),
+        state,
+        engine: Engine::Openvpn2,
+        gateway: None,
+        prompt: None,
+        reason: None,
+        attempt: None,
+        retry_in_s: None,
+        profile_outdated: false,
+        warnings: vec![],
+    }
+}
+
+fn field(name: &str, secret: bool) -> PromptField {
+    PromptField {
+        name: name.into(),
+        label: Some(name.into()),
+        secret,
+        one_time: false,
+        blob: false,
+    }
+}
+
+fn password_prompt(n: u64, requested_by: u64) -> PromptInfo {
+    PromptInfo {
+        id: PromptId::new(1, n),
+        tunnel: TunnelId::new(1, 1),
+        kind: PromptKind::Password,
+        fields: vec![field("username", false), field("password", true)],
+        login_url: None,
+        expires_in_s: 120,
+        requested_by: Some(requested_by),
+    }
+}
+
+fn connect_reply(id: u64) -> Reply {
+    Reply {
+        tunnel: Some(TunnelId::new(1, 1)),
+        ..Reply::ok(id)
+    }
+}
+
+async fn expect_connect(peer: &mut Peer) {
+    let req = peer.request().await;
+    assert_eq!(
+        req.command,
+        Command::Connect {
+            profile: "office".into()
+        }
+    );
+    peer.reply(connect_reply(req.id)).await;
+}
+
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+async fn finish(mut child: Child) -> Out {
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut o = child.stdout.take().unwrap();
+    // A test that read stderr itself took the pipe already.
+    let e = child.stderr.take();
+    let (st, _, _) = tokio::time::timeout(WAIT, async {
+        tokio::join!(child.wait(), o.read_to_string(&mut stdout), async {
+            if let Some(mut e) = e {
+                let _ = e.read_to_string(&mut stderr).await;
+            }
+        })
+    })
+    .await
+    .expect("CLI did not exit");
+    Out {
+        code: st.unwrap().code(),
+        stdout,
+        stderr,
+    }
+}
+
+async fn run(mut cmd: Proc) -> Out {
+    finish(cmd.spawn().expect("spawn")).await
+}
+
+/// V24 (Client end): Ctrl-C closes the socket, sends no `disconnect`, and
+/// prints the id with the line that would stop the Tunnel.
+#[tokio::test]
+async fn ctrl_c_detaches_without_disconnect() {
+    let fake = Fake::new();
+    let mut child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Tunnel(tunnel(1, TunnelState::Connecting)))
+        .await;
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    loop {
+        let line = tokio::time::timeout(WAIT, err.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("stderr line");
+        if line.contains("t1.1: connecting to office") {
+            break;
+        }
+    }
+    let pid = nix::unistd::Pid::from_raw(child.id().unwrap() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(130), "{}", out.stdout);
+    assert!(out.stdout.contains("t1.1 detached"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("tunnelkeeper disconnect t1.1"),
+        "{}",
+        out.stdout
+    );
+    // EOF and nothing else: no `disconnect` was sent.
+    assert_eq!(peer.recv().await, None);
+}
+
+/// Only the prompt this CLI's `connect` raised is answered; `answer_invalid`
+/// asks again; exit 0 at `up`; secrets never appear in output (V6).
+#[tokio::test]
+async fn answers_own_prompts_only() {
+    let fake = Fake::new();
+    let mut child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alice\ns3cr3t-one\nalice\ns3cr3t-two\n")
+        .await
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Tunnel(tunnel(1, TunnelState::NeedsInput)))
+        .await;
+    // Another Client's prompt first: must stay unanswered.
+    peer.event(2, Event::Prompt(password_prompt(1, 99))).await;
+    peer.event(3, Event::Prompt(password_prompt(2, 7))).await;
+
+    let values = |r: &Request| match &r.command {
+        Command::Answer { prompt, values } => (prompt.clone(), values.0.clone()),
+        other => panic!("expected answer, got {other:?}"),
+    };
+    let first = peer.request().await;
+    let (prompt, v) = values(&first);
+    assert_eq!(prompt, PromptId::new(1, 2));
+    assert_eq!(v["username"], "alice");
+    assert_eq!(v["password"], "s3cr3t-one");
+    let mut invalid = ApiError::new(ErrorCode::AnswerInvalid);
+    invalid.errors = vec!["password: bad".into()];
+    peer.reply(Reply::err(Some(first.id), invalid)).await;
+
+    let second = peer.request().await;
+    let (prompt, v) = values(&second);
+    assert_eq!(prompt, PromptId::new(1, 2));
+    assert_eq!(v["password"], "s3cr3t-two");
+    peer.reply(Reply::ok(second.id)).await;
+    peer.event(
+        4,
+        Event::PromptClosed {
+            id: PromptId::new(1, 2),
+            outcome: PromptOutcome::Answered,
+            by: Some(7),
+        },
+    )
+    .await;
+    let mut up = tunnel(1, TunnelState::Up);
+    up.gateway = Some("gw.example.com".into());
+    peer.event(5, Event::Tunnel(up)).await;
+
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.contains("t1.1 up: office via gw.example.com"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("tunnelkeeper disconnect t1.1"),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stderr.contains("password: bad"), "{}", out.stderr);
+    for s in ["s3cr3t-one", "s3cr3t-two"] {
+        assert!(
+            !out.stdout.contains(s) && !out.stderr.contains(s),
+            "secret in output"
+        );
+    }
+    // Nothing more: the other Client's prompt was never answered.
+    assert_eq!(peer.recv().await, None);
+}
+
+#[tokio::test]
+async fn failed_tunnel_exits_nonzero_with_reason() {
+    let fake = Fake::new();
+    let child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    let mut failed = tunnel(1, TunnelState::Failed);
+    failed.reason = Some(FailReason::AuthFailed);
+    peer.event(1, Event::Tunnel(failed)).await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(1));
+    assert!(
+        out.stderr.contains("t1.1: failed: auth_failed"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[tokio::test]
+async fn connect_refused_by_daemon() {
+    let fake = Fake::new();
+    let child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    let req = peer.request().await;
+    peer.reply(Reply::err(
+        Some(req.id),
+        ApiError::new(ErrorCode::ProfileBusy),
+    ))
+    .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(1));
+    assert!(out.stderr.contains("profile_busy"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn status_table_and_json() {
+    let mut failed = tunnel(1, TunnelState::Failed);
+    failed.reason = Some(FailReason::AuthFailed);
+    let mut retry = tunnel(2, TunnelState::Reconnecting);
+    retry.profile = "lab".into();
+    retry.attempt = Some(2);
+    retry.retry_in_s = Some(8);
+    let mut input = tunnel(3, TunnelState::NeedsInput);
+    input.profile = "corp".into();
+    input.prompt = Some(PromptId::new(1, 9));
+    let mut otp = password_prompt(9, 1);
+    otp.kind = PromptKind::Otp;
+    otp.tunnel = TunnelId::new(1, 3);
+    let tunnels = vec![failed, retry, input];
+
+    let fake = Fake::new();
+    let snap = snapshot(1, tunnels.clone(), vec![otp]);
+    let table = async {
+        let child = fake.cli(&["status"]).spawn().unwrap();
+        let _peer = fake.accept(snap.clone()).await;
+        finish(child).await
+    }
+    .await;
+    assert_eq!(table.code, Some(0), "{}", table.stderr);
+    let lines: Vec<&str> = table.stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", table.stdout);
+    assert!(
+        lines[0].starts_with("ID") && lines[0].contains("PROFILE") && lines[0].ends_with("DETAIL")
+    );
+    assert!(
+        lines[1].contains("t1.1")
+            && lines[1].contains("failed")
+            && lines[1].ends_with("auth_failed")
+    );
+    assert!(lines[2].contains("reconnecting") && lines[2].ends_with("attempt 2, retry in 8s"));
+    assert!(lines[3].contains("needs_input") && lines[3].ends_with("needs otp"));
+
+    let json = async {
+        let child = fake.cli(&["status", "--json"]).spawn().unwrap();
+        let _peer = fake.accept(snap.clone()).await;
+        finish(child).await
+    }
+    .await;
+    assert_eq!(json.code, Some(0));
+    let parsed: Vec<TunnelInfo> = serde_json::from_str(&json.stdout).expect("json array");
+    assert_eq!(parsed, tunnels);
+}
+
+/// Daemon unreachable → non-zero exit + hint (I.cli).
+#[tokio::test]
+async fn unreachable_daemon_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(cli_at(&dir.path().join("none.sock"), &["status"])).await;
+    assert_eq!(out.code, Some(3));
+    let hint = if cfg!(target_os = "macos") {
+        "open Tunnelkeeper.app"
+    } else {
+        "systemctl start tunnelkeeper"
+    };
+    assert!(out.stderr.contains(hint), "{}", out.stderr);
+}
+
+fn editor_script(dir: &Path) -> PathBuf {
+    let path = dir.join("editor.sh");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nn=$(cat \"$COUNT\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$COUNT\"\nif [ $n = 1 ]; then printf 'version = 1\\nprotocol = \"nope\"\\n' > \"$1\"; else printf '%s' \"$GOOD\" > \"$1\"; fi\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+const OVPN_EDITED: &str = "version = 1\nprotocol = \"openvpn\"\n[openvpn]\nconfig = '''\nclient\ndev tun\nremote vpn2.example.com 1194\n'''\n";
+
+async fn edit_session(conflict: bool) -> (Out, String) {
+    let fake = Fake::new();
+    let editor = editor_script(fake.dir.path());
+    let count = fake.dir.path().join("count");
+    let mut cmd = fake.cli(&["profile", "edit", "office"]);
+    cmd.env("VISUAL", &editor)
+        .env("COUNT", &count)
+        .env("GOOD", OVPN_EDITED);
+    let mut child = cmd.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"e\n").await.unwrap();
+    let mut peer = fake.accept(snapshot(1, vec![], vec![])).await;
+    let get = peer.request().await;
+    assert_eq!(
+        get.command,
+        Command::ProfileGet {
+            name: "office".into()
+        }
+    );
+    peer.reply(Reply {
+        toml: Some(OVPN.into()),
+        rev: Some("r1".into()),
+        ..Reply::ok(get.id)
+    })
+    .await;
+    // The invalid first edit never reaches the Daemon.
+    let put = peer.request().await;
+    assert_eq!(
+        put.command,
+        Command::ProfilePut {
+            name: "office".into(),
+            toml: OVPN_EDITED.into(),
+            base_rev: Some("r1".into()),
+        }
+    );
+    let reply = if conflict {
+        Reply::err(Some(put.id), ApiError::new(ErrorCode::ProfileConflict))
+    } else {
+        Reply {
+            rev: Some("r2".into()),
+            ..Reply::ok(put.id)
+        }
+    };
+    peer.reply(reply).await;
+    let out = finish(child).await;
+    let edits = std::fs::read_to_string(&count).unwrap();
+    (out, edits)
+}
+
+#[tokio::test]
+async fn edit_visudo_reedits_invalid_then_saves_with_base_rev() {
+    let (out, edits) = edit_session(false).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(edits.trim(), "2");
+    assert!(
+        out.stderr.contains("protocol"),
+        "validation errors shown: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("office: saved"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn edit_conflict_keeps_copy() {
+    let (out, _) = edit_session(true).await;
+    assert_eq!(out.code, Some(1));
+    let kept = out
+        .stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("Your copy: "))
+        .expect("kept path printed");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), OVPN_EDITED);
+    std::fs::remove_file(kept).unwrap();
+}
+
+#[tokio::test]
+async fn profile_add_globalprotect() {
+    let fake = Fake::new();
+    let child = fake
+        .cli(&[
+            "profile",
+            "add",
+            "corp",
+            "--protocol",
+            "globalprotect",
+            "--portal",
+            "https://portal.example.com/global-protect",
+        ])
+        .spawn()
+        .unwrap();
+    let mut peer = fake.accept(snapshot(1, vec![], vec![])).await;
+    let put = peer.request().await;
+    let Command::ProfilePut {
+        name,
+        toml,
+        base_rev,
+    } = &put.command
+    else {
+        panic!("expected put, got {:?}", put.command);
+    };
+    assert_eq!((name.as_str(), base_rev), ("corp", &None), "create-only");
+    tunnelkeeper_profile::validate(toml).expect("valid GP Profile");
+    assert!(toml.contains("portal = \"https://portal.example.com/global-protect\""));
+    peer.reply(Reply::ok(put.id)).await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+
+    // Bad name: refused locally, the Daemon is never asked.
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(cli_at(
+        &dir.path().join("none.sock"),
+        &[
+            "profile",
+            "add",
+            "Bad Name",
+            "--protocol",
+            "globalprotect",
+            "--portal",
+            "portal.example.com",
+        ],
+    ))
+    .await;
+    assert_eq!(out.code, Some(1));
+    assert!(out.stderr.contains("name:"), "{}", out.stderr);
+}
+
+/// `import --print` and `validate` work without a Daemon (I.cli, §C.profile).
+#[tokio::test]
+async fn import_print_and_validate_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let none = dir.path().join("none.sock");
+    let ovpn = dir.path().join("office.ovpn");
+    std::fs::write(&ovpn, "client\ndev tun\nremote vpn.example.com 1194\n").unwrap();
+    let out = run(cli_at(
+        &none,
+        &["profile", "import", ovpn.to_str().unwrap(), "--print"],
+    ))
+    .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    tunnelkeeper_profile::validate(&out.stdout).expect("printed TOML valid");
+
+    let good = dir.path().join("good.toml");
+    std::fs::write(&good, OVPN).unwrap();
+    let out = run(cli_at(
+        &none,
+        &["profile", "validate", good.to_str().unwrap()],
+    ))
+    .await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let bad = dir.path().join("bad.toml");
+    std::fs::write(
+        &bad,
+        "version = 1\nprotocol = \"openvpn\"\nusername = \"alice\"\n",
+    )
+    .unwrap();
+    let out = run(cli_at(
+        &none,
+        &["profile", "validate", bad.to_str().unwrap()],
+    ))
+    .await;
+    assert_eq!(out.code, Some(1));
+    assert!(out.stderr.contains("username"), "{}", out.stderr);
+}
