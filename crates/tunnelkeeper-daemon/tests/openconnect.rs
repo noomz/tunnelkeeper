@@ -10,175 +10,21 @@
 
 mod common;
 
-use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsString;
+#[path = "oc_fake/mod.rs"]
+mod oc_fake;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::spec;
 use nix::sys::signal::Signal;
+use oc_fake::*;
 use tokio::sync::mpsc;
-use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptKind, TunnelId, TunnelState};
+use tunnelkeeper_api::wire::{Engine, PromptKind, TunnelId, TunnelState};
 use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Report};
-use tunnelkeeper_daemon::engine_hook;
-use tunnelkeeper_daemon::launcher::{Running, Spawn, Spawner, Verified};
-use tunnelkeeper_daemon::openconnect::{Config, Openconnect};
-use tunnelkeeper_daemon::tunnel::ConnectSpec;
-use tunnelkeeper_profile::{FortiSsl, Globalprotect};
-
-const PASSWORD: &str = "hunter2-password";
-const COOKIE: &str = "authcookie=SECRETCOOKIE&user=bob";
-const FP: &str = "pin-sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
-
-struct Started {
-    args: Vec<String>,
-    env: Vec<(String, String)>,
-    user: bool,
-    pid: u32,
-}
-
-#[derive(Default)]
-struct Seen {
-    scripts: VecDeque<String>,
-    started: Vec<Started>,
-}
-
-/// Runs the next queued script with /bin/sh, keeping the adapter's stdin,
-/// fds (hook pipe at 3) and env.
-struct FakeOc(Arc<Mutex<Seen>>);
-
-impl Spawner for FakeOc {
-    fn spawn(&self, engine: Engine, mut spawn: Spawn) -> Result<Running, String> {
-        assert_eq!(engine, Engine::Openconnect);
-        let script = self
-            .0
-            .lock()
-            .unwrap()
-            .scripts
-            .pop_front()
-            .expect("a script queued");
-        let args = spawn
-            .args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let env = spawn
-            .env
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.to_string_lossy().into_owned(),
-                )
-            })
-            .collect();
-        let user = spawn.user.is_some();
-        spawn.args = vec![OsString::from("-c"), OsString::from(script)];
-        spawn.grace = Duration::from_millis(300);
-        let running = Verified::unchecked(Engine::Openconnect, "/bin/sh")
-            .spawn(spawn)
-            .map_err(|e| e.to_string())?;
-        self.0.lock().unwrap().started.push(Started {
-            args,
-            env,
-            user,
-            pid: running.pid,
-        });
-        Ok(running)
-    }
-}
-
-fn values(pairs: &[(&str, &str)]) -> AnswerValues {
-    AnswerValues(
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect::<BTreeMap<_, _>>(),
-    )
-}
-
-fn config() -> Config {
-    Config {
-        login_as: None,
-        same_user_login: true,
-        user: "nobody".into(),
-        exe: "/usr/libexec/tunnelkeeper/tunnelkeeper".into(),
-        cafile: "/etc/ssl/cert.pem".into(),
-        reconnect_timeout_s: 900,
-        prompt_quiet: Duration::from_millis(100),
-    }
-}
-
-fn gp_spec(gateway: Option<&str>) -> ConnectSpec {
-    let mut s = spec("gp", None, &[]);
-    s.engine = Engine::Openconnect;
-    s.globalprotect = Some(Globalprotect {
-        portal: "vpn.example.com".into(),
-        gateway: gateway.map(Into::into),
-        hip: false,
-        server_cert_sha256: None,
-        client_cert: false,
-    });
-    s
-}
-
-/// A hook frame (JSON, no single quote) as engine-hook writes it.
-fn frame(reason: &str, tun: &str) -> String {
-    let mut v: Vec<(String, String)> = vec![("reason".into(), reason.into())];
-    if reason != "attempt-reconnect" {
-        for (k, val) in [
-            ("TUNDEV", tun),
-            ("INTERNAL_IP4_ADDRESS", "10.9.0.2"),
-            ("INTERNAL_IP4_NETMASKLEN", "24"),
-            ("CISCO_SPLIT_INC", "1"),
-            ("CISCO_SPLIT_INC_0_ADDR", "10.1.0.0"),
-            ("CISCO_SPLIT_INC_0_MASKLEN", "16"),
-            ("INTERNAL_IP4_DNS", "10.9.0.53"),
-            ("CISCO_DEF_DOMAIN", "corp.example"),
-        ] {
-            v.push((k.into(), val.into()));
-        }
-    }
-    let f = engine_hook::encode(v);
-    assert!(!f.contains('\''));
-    f.trim_end().to_owned()
-}
-
-/// Login: stdin line 1 to file, username prompt, then the cookie block.
-fn login_ok(dir: &Path, n: usize) -> String {
-    let f = dir.join(format!("login{n}"));
-    format!(
-        "read pw; printf '%s\\n' \"pw=$pw\" > '{f}'\n\
-         printf 'Username: ' >&2; read u; printf '%s\\n' \"u=$u\" >> '{f}'\n\
-         echo \"COOKIE='{COOKIE}'\"\n\
-         echo \"HOST='gw1.example.com'\"\n\
-         echo \"CONNECT_URL='https://gw1.example.com/'\"\n\
-         echo \"FINGERPRINT='{FP}'\"\n\
-         printf \"RESOLVE='gw1.example.com:198.51.100.7'\"\n",
-        f = f.display()
-    )
-}
-
-/// Tunnel: cookie to file, `connect` frame; USR1 = attempt-reconnect,
-/// USR2 = reconnect (as SIGUSR2 cuts openconnect's sleep), HUP = exit 2
-/// (cookie rejected).
-fn tunnel(dir: &Path, n: usize, tun: &str) -> String {
-    let f = dir.join(format!("tunnel{n}"));
-    format!(
-        "read c; printf '%s\\n' \"c=$c\" > '{f}'\n\
-         A='{a}'; R='{r}'\n\
-         trap 'printf \"%s\\n\" \"$A\" >&3' USR1\n\
-         trap 'printf \"%s\\n\" \"$R\" >&3' USR2\n\
-         trap 'exit 2' HUP\n\
-         printf '%s\\n' '{c}' >&3\n\
-         while :; do sleep 0.05; done\n",
-        f = f.display(),
-        a = frame("attempt-reconnect", tun),
-        r = frame("reconnect", tun),
-        c = frame("connect", tun),
-    )
-}
+use tunnelkeeper_daemon::openconnect::Openconnect;
+use tunnelkeeper_profile::FortiSsl;
 
 struct T {
     oc: Openconnect,
@@ -660,4 +506,113 @@ async fn respawn_reapplies() {
         "B16: plan applied again on the fresh tun"
     );
     tunnels.disconnect(&id).await.unwrap();
+}
+
+const CERT: &str =
+    "-----BEGIN CERTIFICATE-----\nMIIBcertSECRETcertSECRETcert\n-----END CERTIFICATE-----\n";
+const KEY: &str =
+    "-----BEGIN PRIVATE KEY-----\nMIIEkeySECRETkeySECRETkeySECRET\n-----END PRIVATE KEY-----\n";
+
+fn read_cert(dir: &Path, n: usize) -> String {
+    format!(
+        "cat /dev/fd/4 > '{c}'; cat /dev/fd/5 > '{k}'\n",
+        c = dir.join(format!("cert{n}")).display(),
+        k = dir.join(format!("key{n}")).display()
+    )
+}
+
+/// Client cert: asked before the password; login and tunnel each read a
+/// fresh copy on fd 4/5; nothing of it in argv.
+#[tokio::test]
+async fn client_cert_both_processes() {
+    let mut t = T::new(|d| {
+        vec![
+            read_cert(d, 0) + &login_ok(d, 0),
+            read_cert(d, 1) + &tunnel(d, 1, "tk0"),
+        ]
+    });
+    let id = TunnelId::new(2, 1);
+    let mut s = gp_spec(None);
+    s.globalprotect.as_mut().unwrap().client_cert = true;
+    t.oc.start(&id, &s, "tk0");
+    match t.event(&id).await {
+        EngineEvent::Prompt(p) => assert_eq!(p.kind, PromptKind::Certificate),
+        e => panic!("{e:?}"),
+    }
+    t.oc.answer(&id, values(&[("cert", CERT), ("key", KEY)]));
+    t.up(&id).await;
+    for n in [0, 1] {
+        assert_eq!(t.file(&format!("cert{n}")).await, CERT);
+        assert_eq!(t.file(&format!("key{n}")).await, KEY);
+    }
+    let seen = t.seen.lock().unwrap();
+    for s in &seen.started {
+        assert!(
+            s.args
+                .windows(4)
+                .any(|w| w == ["-c", "/dev/fd/4", "-k", "/dev/fd/5"])
+        );
+        assert!(!format!("{:?}", s.args).contains("SECRET"));
+    }
+}
+
+fn gateway_select(dir: &Path) -> String {
+    login_ok(dir, 0).replacen(
+        "echo \"COOKIE=",
+        &format!(
+            "echo '  Beta (gw3.example.com) [priority 1]' >&2\n\
+             echo '  Alpha (gw2.example.com:8443) [priority 2]' >&2\n\
+             printf 'GATEWAY: [Beta|Alpha]:' >&2; read g; printf '%s\\n' \"g=$g\" > '{}'\n\
+             echo \"COOKIE=",
+            dir.join("gw").display()
+        ),
+        1,
+    )
+}
+
+/// GP select: the pinned gateway's label is written; a pin not offered
+/// fails Unclassified (§C.engine T25).
+#[tokio::test]
+async fn gp_gateway_pin_select() {
+    let mut t = T::new(|d| vec![gateway_select(d), tunnel(d, 1, "tk0")]);
+    let id = TunnelId::new(2, 2);
+    t.oc.start(&id, &gp_spec(Some("gw2.example.com:8443")), "tk0");
+    t.up(&id).await;
+    assert_eq!(t.file("gw").await, "g=Alpha\n");
+
+    let mut t = T::new(|d| vec![gateway_select(d)]);
+    t.oc.start(&id, &gp_spec(Some("gw9.example.com")), "tk0");
+    assert!(matches!(t.event(&id).await, EngineEvent::Prompt(_)));
+    t.oc.answer(&id, values(&[("username", "bob"), ("password", PASSWORD)]));
+    assert_eq!(
+        t.event(&id).await,
+        EngineEvent::Failed(FailureClass::Unclassified)
+    );
+}
+
+/// V37: an OTP with a line break is refused, never written.
+#[tokio::test]
+async fn otp_line_injection() {
+    let mut t = T::new(|d| {
+        vec![login_ok(d, 0).replacen(
+            "echo \"COOKIE=",
+            &format!(
+                "printf 'Challenge: ' >&2; read o; printf '%s\\n' \"o=$o\" > '{}'\necho \"COOKIE=",
+                d.join("otp").display()
+            ),
+            1,
+        )]
+    });
+    let id = TunnelId::new(2, 3);
+    t.oc.start(&id, &gp_spec(None), "tk0");
+    assert!(matches!(t.event(&id).await, EngineEvent::Prompt(_)));
+    t.oc.answer(&id, values(&[("username", "bob"), ("password", PASSWORD)]));
+    assert!(matches!(t.event(&id).await, EngineEvent::Prompt(_)));
+    t.oc.answer(&id, values(&[("otp", "123\n456")]));
+    assert_eq!(
+        t.event(&id).await,
+        EngineEvent::Failed(FailureClass::Unclassified)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!t.dir.path().join("otp").exists());
 }
