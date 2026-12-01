@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
-use tunnelkeeper_api::wire::{AnswerValues, FailReason, PromptField, PromptInfo, PromptKind};
+use tunnelkeeper_api::wire::{AnswerValues, FailReason, PromptField, PromptInfo};
 use zeroize::Zeroizing;
 
 use crate::{Store, StoreError, is_reusable};
@@ -13,16 +13,6 @@ enum Source {
     Offer,
 }
 
-/// Prompt kind + its sorted field names. The same shape asked again after
-/// a reused answer means the Gateway refused that answer.
-type Shape = (PromptKind, Vec<String>);
-
-fn shape(p: &PromptInfo) -> Shape {
-    let mut names: Vec<String> = p.fields.iter().map(|f| f.name.clone()).collect();
-    names.sort();
-    (p.kind, names)
-}
-
 /// What [`Vault::fill`] could answer for one prompt.
 pub struct Fill {
     /// Values taken from the keychain or from import offers.
@@ -30,7 +20,6 @@ pub struct Fill {
     /// Fields the user still has to type, in prompt order.
     pub ask: Vec<PromptField>,
     from: Vec<(String, Source)>,
-    shape: Shape,
 }
 
 impl Fill {
@@ -51,10 +40,12 @@ impl Fill {
 ///   stale; a field missing or stale is asked.
 /// - Values the user types (reusable fields only, never `one_time`) are
 ///   held until the Tunnel is up, then written all at once.
-/// - Rejection = `failed auth_failed`, or the same prompt shape asked
-///   again after a reused answer. The reused saved values are marked stale,
-///   never deleted, and that shape is not filled again in this attempt (no
-///   lockout loop). Other failures neither save nor mark stale.
+/// - Rejection = `failed auth_failed` only: the Daemon turns a re-asked
+///   cached secret into `auth_failed` itself, so a prompt a Client sees
+///   again (one with an OTP field, or a value the Daemon could not keep)
+///   is answered from saved values again (B25). The saved values used in
+///   the attempt are marked stale, never deleted. Other failures neither
+///   save nor mark stale.
 /// - Only answers this Client sent are recorded (`answered`), so a value
 ///   another Client gave is never saved.
 ///
@@ -67,10 +58,8 @@ pub struct Vault {
     offers: BTreeMap<String, Zeroizing<String>>,
     /// Values sent this attempt that are not saved yet, by field.
     held: BTreeMap<String, Zeroizing<String>>,
-    /// Shapes answered with at least one reused value, and those fields.
-    reused: HashMap<Shape, Vec<(String, Source)>>,
-    /// Shapes refused this attempt: always asked in full.
-    refused: HashSet<Shape>,
+    /// Fields answered with a reused value this attempt.
+    reused: BTreeMap<String, Source>,
     warnings: Vec<String>,
 }
 
@@ -83,8 +72,7 @@ impl Vault {
             save: None,
             offers: BTreeMap::new(),
             held: BTreeMap::new(),
-            reused: HashMap::new(),
-            refused: HashSet::new(),
+            reused: BTreeMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -124,20 +112,13 @@ impl Vault {
     /// What can be answered for `p` without the user. Call once per prompt
     /// shown.
     pub fn fill(&mut self, p: &PromptInfo) -> Fill {
-        let shape = shape(p);
-        if let Some(used) = self.reused.remove(&shape) {
-            self.refuse(used);
-            self.refused.insert(shape.clone());
-        }
-        let refused = self.refused.contains(&shape);
         let mut fill = Fill {
             values: AnswerValues::default(),
             ask: Vec::new(),
             from: Vec::new(),
-            shape,
         };
         for f in &p.fields {
-            if refused || !is_reusable(f) {
+            if !is_reusable(f) {
                 fill.ask.push(f.clone());
                 continue;
             }
@@ -163,7 +144,6 @@ impl Vault {
             values: AnswerValues::default(),
             ask: p.fields.clone(),
             from: Vec::new(),
-            shape: shape(p),
         }
     }
 
@@ -181,23 +161,19 @@ impl Vault {
                 self.held.insert(f.name.clone(), Zeroizing::new(v.clone()));
             }
         }
-        for (name, source) in &fill.from {
+        for (name, source) in fill.from {
             match source {
                 Source::Offer => {
-                    if let Some(v) = self.offers.get(name) {
+                    if let Some(v) = self.offers.get(&name) {
                         self.held.insert(name.clone(), v.clone());
                     }
                 }
                 // Already saved; a held value from earlier is outdated.
                 Source::Store => {
-                    self.held.remove(name);
+                    self.held.remove(&name);
                 }
             }
-        }
-        if fill.from.is_empty() {
-            self.reused.remove(&fill.shape);
-        } else {
-            self.reused.insert(fill.shape, fill.from);
+            self.reused.insert(name, source);
         }
     }
 
@@ -230,7 +206,7 @@ impl Vault {
     /// `auth_failed` marks reused values stale.
     pub fn failed(&mut self, reason: Option<FailReason>) {
         if reason == Some(FailReason::AuthFailed) {
-            let used: Vec<_> = self.reused.drain().flat_map(|(_, u)| u).collect();
+            let used = std::mem::take(&mut self.reused);
             self.refuse(used);
         }
         self.held.clear();
@@ -240,13 +216,12 @@ impl Vault {
 
     fn reset(&mut self) {
         self.reused.clear();
-        self.refused.clear();
         self.offers.clear();
     }
 
     /// Reused values were refused: saved ones go stale, offered ones are
     /// dropped.
-    fn refuse(&mut self, used: Vec<(String, Source)>) {
+    fn refuse(&mut self, used: BTreeMap<String, Source>) {
         for (field, source) in used {
             self.held.remove(&field);
             match source {
