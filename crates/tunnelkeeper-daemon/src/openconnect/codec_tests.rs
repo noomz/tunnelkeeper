@@ -87,7 +87,36 @@ fn servercert_pin_spki() {
     assert!(has(&tunnel, &["--servercert", FP]));
     assert!(!tunnel.iter().any(|a| a == "--cafile"));
 
-    for a in [&pinned, &tunnel] {
+    // Forti SAML (no login, B20): the login rule, never a seen key.
+    let mut f = forti(None);
+    f.saml = true;
+    let ft = Target::forti_ssl(&f);
+    let fl = Login::forti_saml(&ft, "SVPNCOOKIE=q", ca).unwrap();
+    assert_eq!(fl.connect_url, "https://fw.example.com:10443");
+    assert_eq!(fl.host, "fw.example.com:10443");
+    let fo = strings(tunnel_args(&ft, &fl, &opts(exe)).unwrap());
+    assert!(has(&fo, &["--cafile", CAFILE]));
+    assert!(!fo.iter().any(|a| a == "--servercert"));
+    f.server_cert_sha256 = Some(PIN.into());
+    let ft = Target::forti_ssl(&f);
+    let fl = Login::forti_saml(&ft, "SVPNCOOKIE=q", ca).unwrap();
+    let fp = strings(tunnel_args(&ft, &fl, &opts(exe)).unwrap());
+    assert!(has(
+        &fp,
+        &[
+            "--servercert",
+            &format!("sha256:{}", PIN.to_ascii_lowercase())
+        ]
+    ));
+    assert!(!fp.iter().any(|a| a == "--cafile"));
+    assert!(!fp.iter().any(|a| a.contains("SVPNCOOKIE")));
+
+    // GP gateway-stage SAML: the re-login targets the chosen gateway.
+    let g = Target::globalprotect(&gp(Some(PIN))).gateway_stage("gw2.example.com:8443");
+    assert_eq!(g.url, "https://gw2.example.com:8443");
+    assert_eq!(g.pin.as_deref(), Some(PIN));
+
+    for a in [&pinned, &tunnel, &fo, &fp] {
         for w in a.windows(2).filter(|w| w[0] == "--servercert") {
             assert!(
                 w[1].starts_with("sha256:") || w[1].starts_with("pin-sha256:"),
@@ -194,6 +223,15 @@ fn tunnel_argv() {
             "{bad:?}"
         );
     }
+}
+
+#[test]
+fn reconnect_attempt_line() {
+    assert!(reconnect_attempt_failed(
+        "sleep 10s, remaining timeout 890s"
+    ));
+    assert!(!reconnect_attempt_failed("sleeping"));
+    assert!(!reconnect_attempt_failed("Connected as 10.0.0.2"));
 }
 
 #[test]

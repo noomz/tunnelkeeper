@@ -9,9 +9,8 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
 
-use tokio::sync::mpsc;
-
 use crate::charon::Charon;
+use crate::openconnect::Openconnect;
 use crate::openvpn::Openvpn2;
 use crate::tunnel::ConnectSpec;
 
@@ -61,6 +60,9 @@ pub enum EngineEvent {
     /// Needs input; replaces any prompt still open for the Tunnel. An
     /// XAuth round is one prompt.
     Prompt(PromptRequest),
+    /// The Engine's tun is new (respawned Engine owns a fresh utun): nothing
+    /// applied survives, the next Configured applies in full (B16, B20).
+    TunReset,
     /// Tunnel negotiated; the Daemon checks and applies `Pushed`.
     Configured(Pushed),
     /// Up Tunnel re-authenticating.
@@ -119,18 +121,18 @@ pub trait Engines: Send + Sync + 'static {
 pub struct EngineSet {
     charon: Charon,
     openvpn: Openvpn2,
-    reports: mpsc::UnboundedSender<Report>,
+    openconnect: Openconnect,
     /// Which Engine carries each started Tunnel: answers go to that
     /// adapter only.
     carriers: std::sync::Mutex<std::collections::BTreeMap<TunnelId, Engine>>,
 }
 
 impl EngineSet {
-    pub fn new(charon: Charon, openvpn: Openvpn2, reports: mpsc::UnboundedSender<Report>) -> Self {
+    pub fn new(charon: Charon, openvpn: Openvpn2, openconnect: Openconnect) -> Self {
         Self {
             charon,
             openvpn,
-            reports,
+            openconnect,
             carriers: Default::default(),
         }
     }
@@ -146,13 +148,7 @@ impl Engines for EngineSet {
         match spec.engine {
             Engine::Charon => self.charon.start(id, spec),
             Engine::Openvpn2 => self.openvpn.start(id, spec, tun),
-            Engine::Openconnect => {
-                tracing::warn!(tunnel = %id.0, "openconnect adapter not built yet (T25)");
-                let _ = self.reports.send(Report::Tunnel {
-                    id: id.clone(),
-                    event: EngineEvent::Failed(FailureClass::Unclassified),
-                });
-            }
+            Engine::Openconnect => self.openconnect.start(id, spec, tun),
         }
     }
 
@@ -161,13 +157,16 @@ impl Engines for EngineSet {
         self.carriers().remove(id);
         self.charon.stop(id);
         self.openvpn.stop(id);
+        self.openconnect.stop(id);
     }
 
     /// charon keeps no session across a transport failure: hold = stop.
-    /// openvpn stays held with its tun (B14).
+    /// openvpn stays held with its tun (B14); openconnect keeps its tunnel
+    /// process (in-process reconnect, B16).
     async fn hold(&self, id: &TunnelId) {
         self.charon.stop(id);
         self.openvpn.hold(id);
+        self.openconnect.hold(id);
     }
 
     /// Only the adapter carrying `id` gets the values (moved, V7).
@@ -175,6 +174,7 @@ impl Engines for EngineSet {
         let carrier = self.carriers().get(id).copied();
         match carrier {
             Some(Engine::Openvpn2) => self.openvpn.answer(id, values),
+            Some(Engine::Openconnect) => self.openconnect.answer(id, values),
             _ => self.charon.answer(id, values),
         }
     }

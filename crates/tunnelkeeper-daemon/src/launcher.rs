@@ -503,7 +503,8 @@ pub struct Spawn {
     pub fds: Vec<(OwnedFd, RawFd)>,
     /// Run as this user (macOS: from the unprivileged copy dir).
     pub user: Option<RunAs>,
-    /// Deliver a partial line after this much silence (prompt detection).
+    /// Deliver a partial stderr line after this much silence (prompt
+    /// detection). stdout lines always wait for their newline or EOF.
     pub prompt_quiet: Option<Duration>,
     pub redact: Redact,
     /// Raw lines for the adapter, all sent before the exit report.
@@ -613,7 +614,9 @@ impl Verified {
                 s,
                 Stream::Stdout,
                 self.engine,
-                spawn.prompt_quiet,
+                // Prompts come on stderr; a late stdout chunk (`RESOLVE=`
+                // has no newline) must stay one line.
+                None,
                 spawn.redact.clone(),
                 spawn.lines.clone(),
             ))
@@ -677,8 +680,13 @@ pub struct Running {
 
 #[derive(Clone)]
 pub struct Handle {
-    stop: mpsc::UnboundedSender<()>,
+    stop: mpsc::UnboundedSender<Ctl>,
     exit: watch::Receiver<Option<Exit>>,
+}
+
+enum Ctl {
+    Stop,
+    Signal(nix::sys::signal::Signal),
 }
 
 impl Handle {
@@ -686,7 +694,14 @@ impl Handle {
     /// [`Handle::exited`]. Call this, not [`Handle::stop`], while holding a
     /// lock others need (grace + drain can take ~6 s).
     pub fn request_stop(&self) {
-        let _ = self.stop.send(());
+        let _ = self.stop.send(Ctl::Stop);
+    }
+
+    /// Send `sig` while the Engine runs (openconnect SIGUSR2 = reconnect
+    /// now). The supervisor sends it only before reaping the child, so a
+    /// reused pid never gets it. A no-op once exited.
+    pub fn signal(&self, sig: nix::sys::signal::Signal) {
+        let _ = self.stop.send(Ctl::Signal(sig));
     }
 
     /// [`Handle::request_stop`], then wait for the exit (also when it had
@@ -712,14 +727,24 @@ async fn supervise(
     copy: Option<PathBuf>,
     engine: Engine,
     grace: Duration,
-    mut stop: mpsc::UnboundedReceiver<()>,
+    mut stop: mpsc::UnboundedReceiver<Ctl>,
     pumps: [Option<tokio::task::JoinHandle<()>>; 2],
     exit_tx: watch::Sender<Option<Exit>>,
 ) {
-    let (status, requested) = tokio::select! {
-        status = child.wait() => (status, false),
-        // A stop request, or every Handle dropped.
-        _ = stop.recv() => (terminate(&mut child, grace).await, true),
+    let (status, requested) = loop {
+        tokio::select! {
+            status = child.wait() => break (status, false),
+            ctl = stop.recv() => match ctl {
+                Some(Ctl::Signal(sig)) => {
+                    // Not reaped yet (wait() above has not returned): the pid is ours.
+                    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+                        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), sig);
+                    }
+                }
+                // A stop request, or every Handle dropped.
+                Some(Ctl::Stop) | None => break (terminate(&mut child, grace).await, true),
+            },
+        }
     };
     let status = status
         .inspect_err(
@@ -1302,6 +1327,35 @@ codesign -f -s "$H" --keychain "$W/tk.keychain" -i space.noomz.tunnelkeeper.engi
             drain(&mut rx),
             [("abc".into(), false), ("tail".into(), false)]
         );
+    }
+
+    /// stdout never yields partial lines: `RESOLVE=` without newline (T25)
+    /// arrives whole at EOF, even with `prompt_quiet` set.
+    #[tokio::test]
+    async fn stdout_waits_for_newline_with_quiet() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let running = run("printf 'RES'; sleep 0.3; printf 'OLVE='", |s| {
+            s.prompt_quiet = Some(Duration::from_millis(50));
+            s.lines = Some(tx);
+        });
+        running.handle.exited().await;
+        assert_eq!(drain(&mut rx), [("RESOLVE=".into(), false)]);
+    }
+
+    /// Handle::signal reaches the running Engine; after exit it is a no-op.
+    #[tokio::test]
+    async fn signal_reaches_running_engine() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let running = run(
+            "trap 'echo usr2; exit 0' USR2; echo ready; while :; do sleep 0.02; done",
+            |s| s.lines = Some(tx),
+        );
+        assert_eq!(rx.recv().await.unwrap().text, "ready");
+        running.handle.signal(nix::sys::signal::Signal::SIGUSR2);
+        let exit = running.handle.exited().await;
+        assert_eq!((exit.code, exit.requested), (Some(0), false));
+        assert_eq!(drain(&mut rx), [("usr2".into(), false)]);
+        running.handle.signal(nix::sys::signal::Signal::SIGUSR2);
     }
 
     /// Without `prompt_quiet` a stalled line waits for its newline.

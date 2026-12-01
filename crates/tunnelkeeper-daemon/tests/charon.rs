@@ -559,13 +559,18 @@ async fn reconnect_reuses_secrets() {
     let charon = Charon::spawn(fake.clone(), config, reports_tx.clone());
     // Never started here: every Tunnel of this test is IPsec.
     let openvpn = tunnelkeeper_daemon::openvpn::Openvpn2::spawn(
-        fake,
+        fake.clone(),
         tunnelkeeper_daemon::openvpn::Config::new(dir.path()),
         reports_tx.clone(),
     );
+    let oc = tunnelkeeper_daemon::openconnect::Openconnect::spawn(
+        fake,
+        tunnelkeeper_daemon::openconnect::Config::new(),
+        reports_tx,
+    );
     let tunnels = Tunnels::new(
         os.clone(),
-        EngineSet::new(charon, openvpn, reports_tx),
+        EngineSet::new(charon, openvpn, oc),
         hub.clone(),
         journal,
         || 0.0,

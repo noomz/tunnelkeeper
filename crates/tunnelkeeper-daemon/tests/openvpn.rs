@@ -546,10 +546,16 @@ async fn reconnect_holds_process() {
         charon::Config::new(dir.path()),
         reports_tx.clone(),
     );
-    let ovpn = Openvpn2::spawn(fake, config(dir.path()), reports_tx.clone());
+    let ovpn = Openvpn2::spawn(fake.clone(), config(dir.path()), reports_tx.clone());
+    // Never started here: every Tunnel of this test is OpenVPN.
+    let oc = tunnelkeeper_daemon::openconnect::Openconnect::spawn(
+        fake,
+        tunnelkeeper_daemon::openconnect::Config::new(),
+        reports_tx,
+    );
     let tunnels = Tunnels::new(
         os.clone(),
-        EngineSet::new(charon, ovpn, reports_tx),
+        EngineSet::new(charon, ovpn, oc),
         hub.clone(),
         journal,
         || 0.0,

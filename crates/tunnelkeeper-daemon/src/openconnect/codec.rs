@@ -110,6 +110,16 @@ impl Target {
         }
     }
 
+    /// GP SAML at the gateway stage: log in again at the chosen gateway
+    /// (`--usergroup gateway:` treats the URL as a gateway, B20).
+    pub fn gateway_stage(&self, name: &str) -> Self {
+        Self {
+            url: https(name),
+            authority: authority(name).to_owned(),
+            ..self.clone()
+        }
+    }
+
     /// Forti SAML start page the Client opens (§C.engine T25).
     pub fn forti_saml_url(&self, realm: Option<&str>) -> String {
         match realm {
@@ -200,9 +210,15 @@ pub fn tunnel_args(
         os(t.flavor.protocol()),
         os("--non-inter"),
         os("--cookie-on-stdin"),
-        os("--servercert"),
-        os(login.fingerprint.clone()),
     ];
+    match &login.trust {
+        TunnelTrust::Seen(fp) => a.extend([os("--servercert"), os(fp.clone())]),
+        TunnelTrust::Pin(hex) => a.extend([
+            os("--servercert"),
+            os(format!("sha256:{}", hex.to_ascii_lowercase())),
+        ]),
+        TunnelTrust::Ca(ca) => a.extend([os("--cafile"), ca.as_os_str().to_owned()]),
+    }
     if let Some((host, ip)) = &login.resolve {
         a.push(os("--resolve"));
         a.push(os(format!("{host}:{ip}")));
@@ -227,19 +243,45 @@ pub fn tunnel_args(
     Ok(a)
 }
 
-/// What `--authenticate` printed on success. Never logged.
+/// What the tunnel trusts (V36).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelTrust {
+    /// `pin-sha256:<base64>` of the Gateway key seen at login.
+    Seen(String),
+    /// Forti SAML (no login): the Profile pin, SPKI SHA-256 hex.
+    Pin(String),
+    /// Forti SAML without a pin: the OS CA bundle.
+    Ca(std::path::PathBuf),
+}
+
+/// What `--authenticate` printed on success (or, Forti SAML, what the
+/// Profile says). Never logged.
 #[derive(Debug)]
 pub struct Login {
     pub cookie: LockedBytes,
     pub host: String,
     pub connect_url: String,
-    /// `pin-sha256:<base64>` of the Gateway key seen at login.
-    pub fingerprint: String,
+    pub trust: TunnelTrust,
     /// `--resolve` pair: host as openconnect names it, the IP it used.
     pub resolve: Option<(String, IpAddr)>,
 }
 
 impl Login {
+    /// Forti `saml = true`: no login process; the tunnel trusts by the
+    /// login rule (B20). `cookie` = `SVPNCOOKIE=<value>`.
+    pub fn forti_saml(t: &Target, cookie: &str, cafile: &Path) -> Result<Self, &'static str> {
+        Ok(Self {
+            cookie: LockedBytes::new(cookie.as_bytes()).map_err(|_| "COOKIE")?,
+            host: t.authority.clone(),
+            connect_url: https(&t.authority),
+            trust: match &t.pin {
+                Some(hex) => TunnelTrust::Pin(hex.clone()),
+                None => TunnelTrust::Ca(cafile.to_owned()),
+            },
+            resolve: None,
+        })
+    }
+
     /// Address the tunnel connects to, for the Gateway host pin.
     pub fn resolved_ip(&self) -> Option<IpAddr> {
         self.resolve.as_ref().map(|(_, ip)| *ip)
@@ -327,7 +369,7 @@ pub fn parse_login<'a>(lines: impl IntoIterator<Item = &'a str>) -> Result<Login
         cookie,
         host: host.to_owned(),
         connect_url: url.to_owned(),
-        fingerprint: fp.to_owned(),
+        trust: TunnelTrust::Seen(fp.to_owned()),
         resolve,
     })
 }
@@ -749,6 +791,12 @@ const TRANSPORT: [&str; 7] = [
     "Failed to open HTTPS connection to",
     "Failed to reconnect to host",
 ];
+
+/// A failed in-process reconnect attempt: openconnect sleeps before the
+/// next one (`sleep %ds, remaining timeout %ds`, ssl.c ssl_reconnect).
+pub fn reconnect_attempt_failed(line: &str) -> bool {
+    line.starts_with("sleep ") && line.contains("s, remaining timeout ")
+}
 
 /// Collects what output says about a failure; decides at exit.
 #[derive(Debug, Default)]
