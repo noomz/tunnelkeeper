@@ -85,14 +85,15 @@ pub struct Host {
 }
 
 impl Host {
-    /// `os` as openconnect names it: `Mac` → macOS arm, anything else →
-    /// Linux arm (we run on nothing else).
+    /// `os` as openconnect names it: `Mac` → macOS arm (real version, as
+    /// upstream's `sw_vers`), anything else → Linux arm with upstream's fixed
+    /// values (the only ones known to pass Gateway HIP checks).
     pub fn this_machine(os: &str) -> Self {
         let mac = os == "Mac";
         let os_version = if mac {
             macos_version().unwrap_or_else(|| "10.16.0".into())
         } else {
-            linux_pretty_name().unwrap_or_else(|| "Linux".into())
+            String::new()
         };
         Self { mac, os_version }
     }
@@ -104,13 +105,6 @@ fn macos_version() -> Option<String> {
     let after = plist.split_once("<key>ProductVersion</key>")?.1;
     let value = after.split_once("<string>")?.1.split_once("</string>")?.0;
     Some(value.trim().to_owned())
-}
-
-/// `PRETTY_NAME` from os-release.
-fn linux_pretty_name() -> Option<String> {
-    let text = std::fs::read_to_string("/etc/os-release").ok()?;
-    let value = text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
-    Some(value.trim().trim_matches('"').to_owned())
 }
 
 /// `user`, `domain`, `computer` from the GP auth cookie (URL-encoded
@@ -207,7 +201,7 @@ pub fn report(
     let (os, vendor, nic) = if host.mac {
         (format!("Apple Mac OS X {ver}"), "Apple", "en0")
     } else {
-        (ver.clone(), "Linux", "eth0")
+        ("Linux Fedora 32".to_owned(), "Linux", "virbr0")
     };
     let categories = if host.mac {
         MAC_CATEGORIES
@@ -367,6 +361,13 @@ const LINUX_CATEGORIES: &str = r#"		<entry name="anti-malware">
 			<list>
 				<entry>
 					<ProductInfo>
+						<Prod name="IPTables" version="1.8.4" vendor="IPTables">
+						</Prod>
+						<is-enabled>no</is-enabled>
+					</ProductInfo>
+				</entry>
+				<entry>
+					<ProductInfo>
 						<Prod name="nftables" version="0.9.3" vendor="The Netfilter Project">
 						</Prod>
 						<is-enabled>n/a</is-enabled>
@@ -375,7 +376,15 @@ const LINUX_CATEGORIES: &str = r#"		<entry name="anti-malware">
 			</list>
 		</entry>
 		<entry name="patch-management">
-			<list/>
+			<list>
+				<entry>
+					<ProductInfo>
+						<Prod name="Dandified Yum" version="4.2.23" vendor="Red Hat, Inc.">
+						</Prod>
+						<is-enabled>yes</is-enabled>
+					</ProductInfo>
+				</entry>
+			</list>
 			<missing-patches/>
 		</entry>
 "#;
@@ -430,10 +439,7 @@ mod tests {
             md5: "d41d8".into(),
             os: "Linux".into(),
         };
-        let host = Host {
-            mac: false,
-            os_version: "Debian GNU/Linux 13".into(),
-        };
+        let host = Host::this_machine("Linux");
         let cookie =
             "authcookie=SECRET&portal=gw&user=a%40b.example&domain=CORP%3C1%3E&computer=box";
         let t = UNIX_EPOCH + Duration::from_secs(1_709_251_198);
@@ -445,7 +451,8 @@ mod tests {
         assert!(xml.contains("<ip-address>10.0.0.2</ip-address>"));
         assert!(xml.contains("<generate-time>02/29/2024 23:59:58</generate-time>"));
         assert!(xml.contains("<client-version>5.1.5-8</client-version>"));
-        assert!(xml.contains("<os>Debian GNU/Linux 13</os>"));
+        assert!(xml.contains("<os>Linux Fedora 32</os>"));
+        assert!(xml.contains(r#"name="Dandified Yum""#) && xml.contains(r#"name="IPTables""#));
         assert!(!xml.contains("SECRET"), "cookie itself never in the report");
         let mac = Host {
             mac: true,

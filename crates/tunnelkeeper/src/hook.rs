@@ -3,7 +3,6 @@
 //! `TUNNELKEEPER_HOOK_FD` and exits 0. Changes nothing on the system (V2): the
 //! Daemon applies what it reports.
 
-use std::io::Write;
 use std::process::ExitCode;
 
 use tunnelkeeper_daemon::{engine_hook, launcher::HOOK_FD_ENV};
@@ -20,16 +19,15 @@ pub fn engine_hook() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Through `/dev/fd/N`: a new open of the inherited pipe, no unsafe fd
-/// adoption.
+/// To the inherited fd itself, never a re-open of `/dev/fd/N`: on Linux
+/// that re-opens the root-owned pipe, refused once openconnect runs the
+/// hook as nobody (`-U`).
 fn send(line: &str) -> Result<(), String> {
-    let fd: u32 = std::env::var(HOOK_FD_ENV)
+    let fd: i32 = std::env::var(HOOK_FD_ENV)
         .ok()
         .and_then(|v| v.parse().ok())
-        .ok_or_else(|| format!("{HOOK_FD_ENV} unset or not a number"))?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(format!("/dev/fd/{fd}"))
-        .and_then(|mut f| f.write_all(line.as_bytes()))
+        .filter(|fd| *fd > 2)
+        .ok_or_else(|| format!("{HOOK_FD_ENV} unset or not a fd above 2"))?;
+    tunnelkeeper_platform::child::write_inherited(fd, line.as_bytes())
         .map_err(|e| format!("fd {fd}: {e}"))
 }
