@@ -311,24 +311,55 @@ fn gp_gateway_choice() {
             ),
         ]
     );
-    assert_eq!(choose_gateway(&entries, None).as_deref(), Some("East"));
+    // No pin: the select's first label (openconnect sorts by priority
+    // after printing the list), not the INFO order.
+    let sel = "GATEWAY: [West (Main)|East]:";
     assert_eq!(
-        choose_gateway(&entries, Some("GW-WEST.example.com:4443")).as_deref(),
+        choose_gateway(&entries, None, sel).as_deref(),
+        Some("West (Main)")
+    );
+    assert_eq!(choose_gateway(&entries, None, "GATEWAY: [a|b|c]:"), None);
+    assert_eq!(choose_gateway(&entries, None, "GATEWAY: [West|x]"), None);
+    assert_eq!(
+        choose_gateway(&entries, Some("GW-WEST.example.com:4443"), sel).as_deref(),
         Some("West (Main)")
     );
     assert_eq!(
-        choose_gateway(&entries, Some("https://gw-east.example.com:443")).as_deref(),
+        choose_gateway(&entries, Some("https://gw-east.example.com:443"), sel).as_deref(),
         Some("East")
     );
-    assert_eq!(choose_gateway(&entries, Some("gw-west.example.com")), None);
-    assert_eq!(choose_gateway(&entries, Some("other.example.com")), None);
-    assert_eq!(choose_gateway(&[], None), None);
+    assert_eq!(
+        choose_gateway(&entries, Some("gw-west.example.com"), sel),
+        None
+    );
+    assert_eq!(
+        choose_gateway(&entries, Some("other.example.com"), sel),
+        None
+    );
+    assert_eq!(choose_gateway(&[], None, sel), None);
+    // One gateway: openconnect picks it itself, line GATEWAY: [East]:East.
+    let one = &entries[..1];
+    assert_eq!(
+        choose_gateway(one, None, "GATEWAY: [East]:East").as_deref(),
+        Some("East")
+    );
+    assert_eq!(
+        choose_gateway(
+            one,
+            Some("gw-west.example.com:4443"),
+            "GATEWAY: [East]:East"
+        ),
+        None
+    );
     // Same label twice (case-insensitive): openconnect could pick the other host.
     let twins = vec![
         ("Main".to_owned(), "a.example.com".to_owned()),
         ("MAIN".to_owned(), "b.example.com".to_owned()),
     ];
-    assert_eq!(choose_gateway(&twins, Some("b.example.com")), None);
+    assert_eq!(
+        choose_gateway(&twins, Some("b.example.com"), "GATEWAY: [Main|MAIN]:"),
+        None
+    );
 }
 
 #[test]
@@ -460,7 +491,7 @@ fn hook_split_tunnel() {
 }
 
 #[test]
-fn hook_default_routes_per_family() {
+fn hook_default_routes() {
     let l = login("RESOLVE=");
     let r = report(&[
         ("reason", "reconnect"),
@@ -475,14 +506,14 @@ fn hook_default_routes_per_family() {
     assert_eq!(p.routes, nets(&["0.0.0.0/0", "::/0"]));
     assert_eq!(p.gateway_addr, Some("203.0.113.9".parse().unwrap()));
 
-    // IPv4 split list, IPv6 address with no IPv6 list: vpnc-script sends
-    // all IPv6 into the tunnel, so does the Daemon.
+    // IPv4 split list, IPv6 address with no IPv6 list: stays split (a
+    // default route would make it Full), unlike vpnc-script.
     let mut r2 = r.clone();
     r2.insert("CISCO_SPLIT_INC".into(), "1".into());
     r2.insert("CISCO_SPLIT_INC_0_ADDR".into(), "10.1.0.0".into());
     r2.insert("CISCO_SPLIT_INC_0_MASKLEN".into(), "16".into());
     let (p, _) = configured(hook_event(&r2, "utun4", &l).unwrap());
-    assert_eq!(p.routes, nets(&["10.1.0.0/16", "::/0"]));
+    assert_eq!(p.routes, nets(&["10.1.0.0/16"]));
 
     r2.insert("CISCO_IPV6_SPLIT_INC".into(), "1".into());
     r2.insert("CISCO_IPV6_SPLIT_INC_0_ADDR".into(), "fd00:1::".into());
@@ -607,6 +638,25 @@ fn classification() {
     assert_eq!(
         class(Tunnel, &["Set up tun device failed"], false, Some(1)),
         Some(Unclassified)
+    );
+    // SAML POST: a data: URL no Client may open (V32).
+    assert_eq!(
+        class(
+            Login,
+            &["SAML POST authentication is required via data:text/html;base64,PGh0bWw+"],
+            false,
+            Some(1)
+        ),
+        Some(UnsupportedInput)
+    );
+    assert_eq!(
+        class(
+            Login,
+            &["SAML REDIRECT authentication is required via https://idp/x"],
+            false,
+            Some(1)
+        ),
+        None
     );
     // Per-address INFO line, also printed when a later address works.
     assert_eq!(

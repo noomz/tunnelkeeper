@@ -427,20 +427,39 @@ fn same_host(name: &str, pin: &str) -> bool {
     strip(name) == strip(pin)
 }
 
-/// The label to answer GP's gateway select with: the pin's entry, else the
-/// first listed. openconnect matches labels case-insensitively, first exact
-/// match wins (main.c:2664), so a label shared by two entries could pick
-/// another host → None (Unclassified), as a pin not listed.
-pub fn choose_gateway(entries: &[(String, String)], pin: Option<&str>) -> Option<String> {
-    let (label, _) = match pin {
-        Some(p) => entries.iter().find(|(_, name)| same_host(name, p))?,
-        None => entries.first()?,
+/// Labels of a GP select, as openconnect offers them (sorted by priority,
+/// auth-globalprotect.c:625): the partial prompt `GATEWAY: [a|b]:`. None
+/// when a label holds `|` (count differs from the INFO list).
+fn select_labels(prompt: &str, n: usize) -> Option<Vec<&str>> {
+    let inner = prompt.strip_prefix("GATEWAY: [")?.strip_suffix("]:")?;
+    let labels: Vec<&str> = inner.split('|').collect();
+    (labels.len() == n).then_some(labels)
+}
+
+/// The label to answer GP's gateway select (`prompt`) with: the pin's
+/// entry, else the select's first (openconnect's own default). openconnect
+/// matches labels case-insensitively, first exact match wins (main.c:2664),
+/// so a label shared by two entries could pick another host → None
+/// (Unclassified), as a pin not listed.
+pub fn choose_gateway(
+    entries: &[(String, String)],
+    pin: Option<&str>,
+    prompt: &str,
+) -> Option<String> {
+    let label = match pin {
+        Some(p) => entries
+            .iter()
+            .find(|(_, name)| same_host(name, p))?
+            .0
+            .as_str(),
+        None if entries.len() == 1 => entries[0].0.as_str(),
+        None => *select_labels(prompt, entries.len())?.first()?,
     };
     let clashes = entries
         .iter()
         .filter(|(l, _)| l.eq_ignore_ascii_case(label))
         .count();
-    (clashes == 1 && !label.chars().any(char::is_control)).then(|| label.clone())
+    (clashes == 1 && !label.chars().any(char::is_control)).then(|| label.to_owned())
 }
 
 /// GP `SAML <method> authentication is required via <url>`
@@ -670,16 +689,23 @@ pub fn hook_event(r: &engine_hook::Report, tun: &str, login: &Login) -> Result<H
     if p.addresses.is_empty() {
         return Err("no INTERNAL_IP4_ADDRESS or INTERNAL_IP6_ADDRESS".into());
     }
-    // Per family, as vpnc-script: no split-include list → default route.
-    let has_v4 = p.addresses.iter().any(|a| a.addr().is_ipv4());
+    // §C.engine T25: no IPv4 split-include → 0.0.0.0/0, plus ::/0 when an
+    // IPv6 address came and no IPv6 split-include either. Any default route
+    // makes the Tunnel Full (admission), so an IPv4 split list keeps it split.
     let has_v6 = p.addresses.iter().any(|a| a.addr().is_ipv6());
     split_routes(r, "CISCO_SPLIT_INC", false, &mut p.routes)?;
-    if has_v4 && count(r, "CISCO_SPLIT_INC")? == 0 {
-        p.routes.push("0.0.0.0/0".parse().expect("literal"));
-    }
     split_routes(r, "CISCO_IPV6_SPLIT_INC", true, &mut p.routes)?;
-    if has_v6 && count(r, "CISCO_IPV6_SPLIT_INC")? == 0 {
-        p.routes.push("::/0".parse().expect("literal"));
+    let (v4_inc, v6_inc) = (
+        count(r, "CISCO_SPLIT_INC")?,
+        count(r, "CISCO_IPV6_SPLIT_INC")?,
+    );
+    if v4_inc == 0 && v6_inc == 0 {
+        if p.addresses.iter().any(|a| a.addr().is_ipv4()) {
+            p.routes.push("0.0.0.0/0".parse().expect("literal"));
+        }
+        if has_v6 {
+            p.routes.push("::/0".parse().expect("literal"));
+        }
     }
     let excluded = count(r, "CISCO_SPLIT_EXC")?;
     p.dns_servers = addrs(r.get("INTERNAL_IP4_DNS"))?;
@@ -728,6 +754,7 @@ const TRANSPORT: [&str; 7] = [
 #[derive(Debug, Default)]
 pub struct Classifier {
     unclassified: bool,
+    unsupported: bool,
     rejected: bool,
     transport: bool,
 }
@@ -737,6 +764,11 @@ impl Classifier {
     pub fn line(&mut self, text: &str) {
         if UNCLASSIFIED.iter().any(|p| text.contains(p)) {
             self.unclassified = true;
+        } else if text.contains(" authentication is required via ") && saml_required(text).is_none()
+        {
+            // SAML POST (`data:text/html;base64,…`) or a non-https URL: no
+            // Client may open it (V32).
+            self.unsupported = true;
         } else if TRANSPORT.iter().any(|p| text.contains(p)) {
             self.transport = true;
         }
@@ -752,6 +784,9 @@ impl Classifier {
     pub fn exit(&self, phase: Phase, code: Option<i32>) -> Option<FailureClass> {
         if self.unclassified {
             return Some(FailureClass::Unclassified);
+        }
+        if self.unsupported {
+            return Some(FailureClass::UnsupportedInput);
         }
         match phase {
             Phase::Login if self.rejected => Some(FailureClass::Auth),
