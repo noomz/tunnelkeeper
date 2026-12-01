@@ -804,7 +804,10 @@ pub enum Phase {
 /// Lines that decide a class whatever comes after (most specific first).
 /// Not `Server certificate verify failed`: with `--servercert` openconnect
 /// prints it on every connect (CA check) before the pin accepts (B21).
-const UNCLASSIFIED: [&str; 4] = [
+/// Pin mismatch with `--servercert` = main.c:2613 (B27); `failed
+/// verification` = main.c:2622, the no-pin CA failure.
+const UNCLASSIFIED: [&str; 5] = [
+    "specified via --servercert match server's certificate",
     "failed verification",
     "HIP check or report failed",
     "Set up tun device failed",

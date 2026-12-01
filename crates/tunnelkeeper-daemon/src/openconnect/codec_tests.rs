@@ -684,6 +684,23 @@ fn classification() {
         ),
         Some(Unclassified)
     );
+    // B27: what openconnect 9.21 prints when --servercert matches nothing
+    // (main.c:2613), as seen in L1 servercert_pin_spki.
+    assert_eq!(
+        class(
+            Login,
+            &[
+                "Server certificate verify failed: self-signed certificate",
+                "None of the 1 fingerprint(s) specified via --servercert match server's certificate: pin-sha256:4eBp2UrZ6f7lVih7vGpnIeyx5wA5NlJB/CM5XZJmkZg=",
+                "SSL connection failure",
+                "Failed to open HTTPS connection to 10.231.0.1",
+                "Failed to complete authentication"
+            ],
+            false,
+            Some(1)
+        ),
+        Some(Unclassified)
+    );
     // B21: the CA check line comes on every pinned connect; the pin decides.
     assert_eq!(
         class(
