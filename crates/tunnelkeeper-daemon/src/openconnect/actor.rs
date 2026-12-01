@@ -659,7 +659,7 @@ impl Actor {
             generation,
             handle: running.handle,
             stdin: running.stdin,
-            prompts: Prompts::default(),
+            prompts: Prompts::new(target.flavor),
             classifier: Classifier::default(),
             stdout: Vec::new(),
             killed: false,
@@ -856,7 +856,13 @@ impl Actor {
 
     async fn login_prompt(&mut self, id: &TunnelId, label: &str) {
         let s = self.sessions.get_mut(id).expect("session");
-        let action = s.login.as_mut().expect("login phase").prompts.next(label);
+        let message = s.last_message.as_deref();
+        let action = s
+            .login
+            .as_mut()
+            .expect("login phase")
+            .prompts
+            .next(label, message);
         match action {
             PromptAction::Username => {
                 let user = s.username.take().unwrap_or_default();
