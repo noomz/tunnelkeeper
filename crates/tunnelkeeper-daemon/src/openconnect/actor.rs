@@ -283,10 +283,24 @@ fn forward(
 }
 
 /// Pipes for `-c /dev/fd/4 -k /dev/fd/5`, written by their own task (a key
-/// may outgrow the pipe buffer; openconnect reads once it runs).
-fn cert_pipes(spawn: &mut Spawn, cert: &str, key: &str) -> std::io::Result<()> {
+/// may outgrow the pipe buffer; openconnect reads once it runs). `owner`:
+/// the user the Engine runs as. Linux re-opens `/dev/fd/N` through /proc,
+/// checked against the pipe inode (root, 0600) → EACCES for nobody unless
+/// the pipe is theirs (B18 class).
+fn cert_pipes(
+    spawn: &mut Spawn,
+    cert: &str,
+    key: &str,
+    owner: Option<RunAs>,
+) -> std::io::Result<()> {
     for (body, fd) in [(cert, CERT_FD), (key, KEY_FD)] {
         let (r, w) = std::io::pipe()?;
+        #[cfg(target_os = "linux")]
+        if let Some(u) = owner {
+            std::os::unix::fs::fchown(&r, Some(u.uid), Some(u.gid))?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = owner;
         spawn.fds.push((OwnedFd::from(r), fd));
         let body = Zeroizing::new(body.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -616,7 +630,7 @@ impl Actor {
         let (ltx, lrx) = mpsc::unbounded_channel();
         spawn.lines = Some(ltx);
         if let Some((cert, key)) = &s.cert
-            && let Err(e) = cert_pipes(&mut spawn, cert, key)
+            && let Err(e) = cert_pipes(&mut spawn, cert, key, self.config.login_as)
         {
             tracing::warn!(tunnel = %id.0, error = %e, "openconnect cert pipes");
             return self.fail(id, FailureClass::Unclassified);
@@ -703,8 +717,9 @@ impl Actor {
                 return self.fail(id, FailureClass::Unclassified);
             }
         };
+        // Tunnel reads them as root, before `-U` (0002 keeps them in memory).
         if let Some((cert, key)) = &s.cert
-            && let Err(e) = cert_pipes(&mut spawn, cert, key)
+            && let Err(e) = cert_pipes(&mut spawn, cert, key, None)
         {
             tracing::warn!(tunnel = %id.0, error = %e, "openconnect cert pipes");
             return self.fail(id, FailureClass::Unclassified);
@@ -1004,4 +1019,38 @@ fn name_of(entries: &[(String, String)], label: &str) -> Option<String> {
         .iter()
         .find(|(l, _)| l == label)
         .map(|(_, n)| n.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::Verified;
+
+    /// L1 (root, Linux): the nobody login opens its cert pipes by path
+    /// (`/dev/fd/4`), as openconnect does. Skipped unless root.
+    #[tokio::test]
+    async fn login_cert_pipes_readable_as_nobody() {
+        if !nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let nobody = RunAs::nobody().expect("user nobody");
+        let mut spawn = Spawn::new(
+            vec!["-c".into(), "cat /dev/fd/4 /dev/fd/5".into()],
+            Arc::new(|l: &str| l.to_owned()),
+        );
+        spawn.user = Some(nobody);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        spawn.lines = Some(tx);
+        cert_pipes(&mut spawn, "CERT\n", "KEY\n", Some(nobody)).unwrap();
+        let running = Verified::unchecked(Engine::Openconnect, "/bin/sh")
+            .spawn(spawn)
+            .unwrap();
+        let exit = running.handle.exited().await;
+        let mut out = Vec::new();
+        while let Ok(l) = rx.try_recv() {
+            out.push(l.text);
+        }
+        assert_eq!(exit.code, Some(0), "{out:?}");
+        assert_eq!(out, ["CERT", "KEY"]);
+    }
 }
