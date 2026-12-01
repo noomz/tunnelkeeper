@@ -596,7 +596,12 @@ impl Actor {
             tracing::warn!(tunnel = %id.0, "no user nobody: openconnect login refused (it parses Gateway input)");
             return self.fail(id, FailureClass::Unclassified);
         }
-        let redact = self.redactor(id);
+        // Login stdout is parsed, never logged (§C.engine T25).
+        let inner = self.redactor(id);
+        let redact: Redact = Arc::new(move |line: &str| match login_output_key(line) {
+            Some(key) => format!("{key}=<redacted>"),
+            None => inner(line),
+        });
         let s = self.sessions.get_mut(id).expect("session");
         // GP gateway-stage SAML: log in at the chosen gateway (B20).
         let target = match (&usergroup, &s.chosen) {
@@ -878,8 +883,9 @@ impl Actor {
         if exit.code == Some(0) {
             match codec::parse_login(login.stdout.iter().map(String::as_str)) {
                 Ok(l) => {
-                    let cookie = String::from_utf8_lossy(l.cookie.expose()).into_owned();
-                    self.keep_secret(id, &cookie);
+                    if let Ok(cookie) = std::str::from_utf8(l.cookie.expose()) {
+                        self.keep_secret(id, cookie);
+                    }
                     let s = self.sessions.get_mut(id).expect("session");
                     s.session = Some(l);
                     self.spawn_tunnel(id).await;
@@ -982,6 +988,15 @@ impl Actor {
             }
         }
     }
+}
+
+/// `KEY` of a `--authenticate` output line (`COOKIE= HOST= CONNECT_URL=
+/// FINGERPRINT= RESOLVE=`).
+fn login_output_key(line: &str) -> Option<&str> {
+    let (key, _) = line.trim_start().split_once('=')?;
+    ["COOKIE", "HOST", "CONNECT_URL", "FINGERPRINT", "RESOLVE"]
+        .into_iter()
+        .find(|k| *k == key)
 }
 
 fn name_of(entries: &[(String, String)], label: &str) -> Option<String> {
