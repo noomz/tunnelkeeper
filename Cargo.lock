@@ -4228,6 +4228,7 @@ dependencies = [
  "tracing-subscriber",
  "tunnelkeeper-api",
  "tunnelkeeper-daemon",
+ "tunnelkeeper-platform",
 ]
 
 [[package]]

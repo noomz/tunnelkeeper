@@ -51,6 +51,32 @@ pub fn map_fds(cmd: &mut Command, fds: Vec<(OwnedFd, RawFd)>) -> io::Result<()> 
     Ok(())
 }
 
+/// Write all of `bytes` to `fd`, an fd this process inherited open (the
+/// `engine-hook` pipe, T25). Writes to the fd itself: re-opening
+/// `/dev/fd/N` on Linux re-opens the pipe inode, which refuses a process
+/// that dropped privileges (openconnect `-U`) with EACCES. The fd is not
+/// closed.
+pub fn write_inherited(fd: RawFd, bytes: &[u8]) -> io::Result<()> {
+    // SAFETY: F_GETFD only reads the fd's flags; fails with EBADF if closed.
+    if fd < 0 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        // SAFETY: write from a live slice to an open fd we do not own.
+        let n = unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        rest = &rest[n as usize..];
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +135,19 @@ mod tests {
         // a goes to b's number and b to a's; both must arrive intact.
         let out = run(&format!("cat <&{nb}; cat <&{na}"), vec![(a, nb), (b, na)]);
         assert_eq!(out, "a\nb\n");
+    }
+
+    #[test]
+    fn write_inherited_writes_without_owning() {
+        let (mut r, w) = std::io::pipe().unwrap();
+        let fd = w.as_raw_fd();
+        write_inherited(fd, b"one ").unwrap();
+        write_inherited(fd, b"two").unwrap();
+        drop(w);
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut r, &mut got).unwrap();
+        assert_eq!(got, "one two");
+        assert!(write_inherited(-1, b"x").is_err());
     }
 
     #[test]

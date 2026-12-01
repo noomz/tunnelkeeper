@@ -7,16 +7,16 @@ use tunnelkeeper_daemon::engine_hook;
 
 const EXE: &str = env!("CARGO_BIN_EXE_tunnelkeeper");
 
-/// V2 + V6: the hook reports allowlisted vars on fd 3 and nothing else; a
-/// cookie or anything outside the allowlist in its env stays out.
+/// V2 + V6: the hook reports allowlisted vars on a root pipe at fd 3 and
+/// nothing else; a cookie or anything outside the allowlist stays out. As
+/// root (L1) the hook runs as nobody, as openconnect runs it after `-U`.
 #[test]
 fn engine_hook_reports_allowlisted_env_on_fd() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("hook");
-    let script = format!("'{EXE}' engine-hook 3>'{}'", out.display());
-    let status = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&script)
+    use std::os::unix::process::CommandExt;
+    let (mut read, write) = std::io::pipe().unwrap();
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(format!("'{EXE}' engine-hook"))
         .env_clear()
         .env("TUNNELKEEPER_HOOK_FD", "3")
         .env("reason", "connect")
@@ -25,17 +25,48 @@ fn engine_hook_reports_allowlisted_env_on_fd() {
         .env("CISCO_SPLIT_INC", "1")
         .env("CISCO_SPLIT_INC_0_ADDR", "10.1.0.0")
         .env("COOKIE", "authcookie=secret")
-        .env("PATH", "/usr/bin:/bin")
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let line = std::fs::read_to_string(&out).unwrap();
+        .env("PATH", "/usr/bin:/bin");
+    if nix_is_root() {
+        let (uid, gid) = nobody();
+        cmd.uid(uid).gid(gid);
+    }
+    tunnelkeeper_platform::child::map_fds(&mut cmd, vec![(write.into(), 3)]).unwrap();
+    let out = cmd.output().unwrap();
+    drop(cmd);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut line = String::new();
+    std::io::Read::read_to_string(&mut read, &mut line).unwrap();
     assert!(!line.contains("secret"));
     let report = engine_hook::decode(&line).unwrap();
     assert_eq!(report["reason"], "connect");
     assert_eq!(report["TUNDEV"], "utun9");
     assert_eq!(report["CISCO_SPLIT_INC_0_ADDR"], "10.1.0.0");
     assert_eq!(report.len(), 5, "{report:?}");
+}
+
+fn nix_is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|o| o.stdout == b"0\n")
+}
+
+/// nobody's uid and primary gid, from `id`.
+fn nobody() -> (u32, u32) {
+    let id = |flag: &str| -> u32 {
+        let out = Command::new("id").args([flag, "nobody"]).output().unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    (id("-u"), id("-g"))
 }
 
 /// A broken pipe or missing fd never fails openconnect's `connect`.
