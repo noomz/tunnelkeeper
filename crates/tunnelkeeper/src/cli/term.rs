@@ -59,6 +59,16 @@ impl Reader {
     }
 }
 
+/// Reads one line now, on this thread: for questions asked before a
+/// [`Reader`] exists.
+pub fn read_now(secret: bool) -> Line {
+    read_line(secret)
+}
+
+pub fn stdin_is_tty() -> bool {
+    io::stdin().is_terminal()
+}
+
 fn read_line(secret: bool) -> Line {
     let stdin = io::stdin();
     let echo_off = secret && stdin.is_terminal() && echo(false);

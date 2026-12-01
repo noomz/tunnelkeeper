@@ -11,12 +11,15 @@
 
 mod forti;
 mod ovpn;
+mod pkcs12;
 mod plist_src;
 mod toml_out;
 mod xml_src;
 
 use std::fmt;
 use std::net::Ipv4Addr;
+
+pub use pkcs12::{ClientCert, Pkcs12Error, pkcs12_from_base64, pkcs12_to_pem};
 
 use tunnelkeeper_profile::Invalid;
 use zeroize::Zeroizing;

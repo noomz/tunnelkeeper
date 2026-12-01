@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 
 mod connect;
 mod edit;
+mod keychain;
 mod profile;
 mod reach;
 mod status;
@@ -35,7 +36,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Start a Tunnel and answer its prompts. Exits once it is up; Ctrl-C detaches.
-    Connect { profile: String },
+    Connect {
+        profile: String,
+        /// Save what you type in your keychain once the Tunnel is up, without asking.
+        #[arg(long, conflicts_with = "no_save")]
+        save: bool,
+        /// Do not save what you type this time.
+        #[arg(long)]
+        no_save: bool,
+    },
     /// Stop a Tunnel (also cancels one still connecting).
     Disconnect { tunnel: String },
     /// List Tunnels.
@@ -47,6 +56,8 @@ enum Cmd {
     /// Manage Profiles.
     #[command(subcommand)]
     Profile(ProfileCmd),
+    /// Remove this user's saved credentials for a Profile from the keychain.
+    Forget { profile: String },
     /// macOS: disconnect every Tunnel, then unregister the Daemon. Keeps Profiles and saved credentials.
     Uninstall,
 }
@@ -89,8 +100,14 @@ enum ProfileCmd {
         #[arg(long)]
         name: Option<String>,
         /// Print the TOML only; nothing is sent to the Daemon.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["connect", "no_connect"])]
         print: bool,
+        /// Connect right after importing; credentials the file holds are saved once it is up.
+        #[arg(long, conflicts_with = "no_connect")]
+        connect: bool,
+        /// Do not connect (or ask to) after importing.
+        #[arg(long)]
+        no_connect: bool,
     },
 }
 
@@ -111,6 +128,15 @@ pub fn main() -> ExitCode {
     code
 }
 
+/// `--x` / `--no-x` → Some(true) / Some(false); neither → None (ask).
+fn flag(yes: bool, no: bool) -> Option<bool> {
+    match (yes, no) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
 fn socket() -> PathBuf {
     std::env::var_os(SOCKET_ENV)
         .map(PathBuf::from)
@@ -120,7 +146,18 @@ fn socket() -> PathBuf {
 async fn run(cmd: Cmd) -> ExitCode {
     let socket = socket();
     match cmd {
-        Cmd::Connect { profile } => connect::connect(&socket, profile).await,
+        Cmd::Connect {
+            profile,
+            save,
+            no_save,
+        } => {
+            let opts = connect::Options {
+                save: flag(save, no_save),
+                offers: Vec::new(),
+            };
+            connect::connect(&socket, profile, opts).await
+        }
+        Cmd::Forget { profile } => keychain::forget(&profile),
         Cmd::Disconnect { tunnel } => status::disconnect(&socket, tunnel).await,
         Cmd::Status { json } => status::status(&socket, json).await,
         Cmd::Uninstall => uninstall::uninstall(&socket).await,
@@ -130,9 +167,13 @@ async fn run(cmd: Cmd) -> ExitCode {
             ProfileCmd::Delete { name } => profile::delete(&socket, name).await,
             ProfileCmd::Validate { file } => profile::validate_file(&file),
             ProfileCmd::Edit { name } => edit::edit(&socket, name).await,
-            ProfileCmd::Import { file, name, print } => {
-                profile::import(&socket, &file, name, print).await
-            }
+            ProfileCmd::Import {
+                file,
+                name,
+                print,
+                connect,
+                no_connect,
+            } => profile::import(&socket, &file, name, print, flag(connect, no_connect)).await,
             ProfileCmd::Add {
                 name,
                 protocol,

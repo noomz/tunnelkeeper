@@ -1,6 +1,6 @@
 [package]
 name = "tunnelkeeper-keychain"
-description = "macOS keychain / libsecret access. Clients only."
+description = "Saved credentials in the user's keychain (macOS) / Secret Service (Linux), and the rules for when they are used, saved and marked stale. Clients only (V35)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,5 +8,21 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
+[features]
+# In-memory Store for tests. Enabled only from dev-dependencies.
+fake = []
 
+[dependencies]
+tunnelkeeper-api.workspace = true
+zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-security = { version = "0.3", default-features = false, features = ["std", "SecAccess", "SecBase", "SecItem", "SecTrustedApplication"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+tunnelkeeper-keychain = { path = ".", features = ["fake"] }

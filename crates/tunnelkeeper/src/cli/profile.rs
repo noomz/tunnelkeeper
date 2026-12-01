@@ -7,9 +7,11 @@ use std::process::ExitCode;
 
 use tunnelkeeper_api::wire::Command;
 use tunnelkeeper_api::{ClientError, ErrorCode};
+use tunnelkeeper_import::{Field, Imported, Offer, Pkcs12Error};
+use zeroize::Zeroizing;
 
-use super::reach;
 use super::status::wire;
+use super::{connect, keychain, reach, term};
 
 pub async fn list(socket: &Path) -> ExitCode {
     let client = match reach::attach(socket).await {
@@ -189,7 +191,13 @@ pub async fn add(socket: &Path, name: String, toml: String) -> ExitCode {
     }
 }
 
-pub async fn import(socket: &Path, file: &Path, name: Option<String>, print: bool) -> ExitCode {
+pub async fn import(
+    socket: &Path,
+    file: &Path,
+    name: Option<String>,
+    print: bool,
+    connect_now: Option<bool>,
+) -> ExitCode {
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => {
@@ -244,11 +252,7 @@ pub async fn import(socket: &Path, file: &Path, name: Option<String>, print: boo
                 .iter()
                 .map(|o| format!("{:?}", o.field).to_lowercase())
                 .collect();
-            eprintln!(
-                "{}: the file holds {}; not saved, enter them when `connect` asks",
-                i.name,
-                fields.join(", ")
-            );
+            eprintln!("{}: the file holds {}", i.name, fields.join(", "));
         }
     }
     if print {
@@ -274,19 +278,138 @@ pub async fn import(socket: &Path, file: &Path, name: Option<String>, print: boo
     if ok.is_empty() {
         return ExitCode::FAILURE;
     }
+    if connect_now == Some(true) && ok.len() != 1 {
+        eprintln!(
+            "tunnelkeeper: --connect needs exactly one connection; {} holds {}",
+            file.display(),
+            ok.len()
+        );
+        return ExitCode::FAILURE;
+    }
     let mut client = match reach::attach(socket).await {
         Ok(c) => c,
         Err(code) => return code,
     };
     let mut all = !rejected;
-    for i in ok {
-        all &= put_new(&mut client, &i.name, i.toml).await;
+    let mut added = Vec::new();
+    for mut i in ok {
+        let toml = std::mem::take(&mut i.toml);
+        if put_new(&mut client, &i.name, toml).await {
+            added.push(i);
+        } else {
+            all = false;
+        }
     }
-    if all {
+    drop(client);
+    let code = if all {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    };
+    match added.as_mut_slice() {
+        [one] => match then_connect(socket, one, connect_now).await {
+            Some(c) if all => c,
+            _ => code,
+        },
+        many => {
+            for i in many.iter().filter(|i| !i.offers.is_empty()) {
+                not_saved(&i.name);
+            }
+            code
+        }
     }
+}
+
+fn not_saved(name: &str) {
+    eprintln!(
+        "{name}: the imported credentials are not saved; `tunnelkeeper connect {name}` asks for them"
+    );
+}
+
+/// After a one-Profile import: connect when asked to (`--connect`, or yes
+/// on a tty when the file held credentials), so the offers answer its
+/// prompts and are saved once it is up (V33). Returns connect's exit code.
+async fn then_connect(
+    socket: &Path,
+    i: &mut Imported,
+    connect_now: Option<bool>,
+) -> Option<ExitCode> {
+    let has_offers = !i.offers.is_empty();
+    let go = match connect_now {
+        Some(go) => go,
+        None if has_offers && term::stdin_is_tty() => ask_connect(),
+        None => false,
+    };
+    if !go {
+        if has_offers {
+            not_saved(&i.name);
+        }
+        return None;
+    }
+    let offers = offers(&i.name, std::mem::take(&mut i.offers));
+    let opts = connect::Options {
+        save: has_offers.then_some(true),
+        offers,
+    };
+    Some(connect::connect(socket, i.name.clone(), opts).await)
+}
+
+fn ask_connect() -> bool {
+    loop {
+        term::ask("Connect now to save the imported credentials? [Y/n]");
+        match term::read_now(false) {
+            Ok(l) => match keychain::yes_no(&l) {
+                Some(b) => return b,
+                None => eprintln!("(answer y or n)"),
+            },
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Offers by keychain field name. A PKCS#12 bundle is opened here (its
+/// password asked, no echo) into `cert` + `key`.
+fn offers(name: &str, list: Vec<Offer>) -> Vec<(String, Zeroizing<String>)> {
+    let mut out = Vec::new();
+    for o in list {
+        let field = match o.field {
+            Field::Username => "username",
+            Field::Password => "password",
+            Field::Cert => "cert",
+            Field::Key => "key",
+            Field::Pkcs12 => {
+                out.extend(open_pkcs12(name, &o.value));
+                continue;
+            }
+        };
+        out.push((field.to_owned(), o.value));
+    }
+    out
+}
+
+const P12_TRIES: u32 = 3;
+
+fn open_pkcs12(name: &str, b64: &str) -> Vec<(String, Zeroizing<String>)> {
+    let Some(der) = tunnelkeeper_import::pkcs12_from_base64(b64) else {
+        eprintln!("{name}: the <pkcs12> block is not base64; the certificate prompt will ask");
+        return Vec::new();
+    };
+    for _ in 0..P12_TRIES {
+        term::ask("Password for the imported PKCS#12 certificate");
+        let Ok(pw) = term::read_now(true) else {
+            break;
+        };
+        match tunnelkeeper_import::pkcs12_to_pem(&der, &pw) {
+            Ok(c) => return vec![("cert".into(), c.cert), ("key".into(), c.key)],
+            Err(Pkcs12Error::WrongPassword) => eprintln!("Wrong password."),
+            Err(e) => {
+                eprintln!("{name}: {e}");
+                break;
+            }
+        }
+    }
+    eprintln!("{name}: certificate not opened; the certificate prompt will ask");
+    Vec::new()
 }
 
 #[cfg(test)]

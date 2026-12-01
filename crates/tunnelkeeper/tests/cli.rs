@@ -63,6 +63,8 @@ fn cli_at(socket: &Path, args: &[&str]) -> Proc {
     let mut c = Proc::new(EXE);
     c.args(args)
         .env("TUNNELKEEPER_SOCKET", socket)
+        // Never a real keychain; keychain tests switch to a file store.
+        .env("TUNNELKEEPER_KEYCHAIN", "off")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -712,4 +714,433 @@ async fn saml_non_https_never_answered() {
     let out = finish(child).await;
     assert_eq!(out.code, Some(1));
     assert_eq!(peer.recv().await, None, "no answer sent");
+}
+
+// ---- Saved credentials (T27, V33, §C.secret) ----
+//
+// The debug build's file store (`TUNNELKEEPER_KEYCHAIN=file:<path>`) stands
+// in for the keychain; stdin is a pipe, so the save question never shows
+// and saving is on by default.
+
+struct Kc {
+    _dir: TempDir,
+    path: PathBuf,
+}
+
+impl Kc {
+    fn new(items: &[(&str, &str, bool)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kc.json");
+        if !items.is_empty() {
+            let m: serde_json::Map<String, serde_json::Value> = items
+                .iter()
+                .map(|(k, v, s)| ((*k).to_owned(), serde_json::json!({"value": v, "stale": s})))
+                .collect();
+            std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+        Self { _dir: dir, path }
+    }
+
+    /// (key, value, stale), sorted.
+    fn items(&self) -> Vec<(String, String, bool)> {
+        let Ok(b) = std::fs::read(&self.path) else {
+            return vec![];
+        };
+        let m: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&b).unwrap();
+        m.into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    v["value"].as_str().unwrap().to_owned(),
+                    v["stale"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn cli(&self, fake: &Fake, args: &[&str]) -> Proc {
+        let mut c = fake.cli(args);
+        c.env(
+            "TUNNELKEEPER_KEYCHAIN",
+            format!("file:{}", self.path.display()),
+        );
+        c
+    }
+}
+
+fn item(k: &str, v: &str, stale: bool) -> (String, String, bool) {
+    (k.into(), v.into(), stale)
+}
+
+fn answer_of(r: &Request) -> (PromptId, std::collections::BTreeMap<String, String>) {
+    match &r.command {
+        Command::Answer { prompt, values } => (prompt.clone(), values.0.clone()),
+        other => panic!("expected answer, got {other:?}"),
+    }
+}
+
+async fn accept_answer(
+    peer: &mut Peer,
+    seq: u64,
+    n: u64,
+) -> std::collections::BTreeMap<String, String> {
+    let req = peer.request().await;
+    let (prompt, v) = answer_of(&req);
+    assert_eq!(prompt, PromptId::new(1, n));
+    peer.reply(Reply::ok(req.id)).await;
+    peer.event(
+        seq,
+        Event::PromptClosed {
+            id: PromptId::new(1, n),
+            outcome: PromptOutcome::Answered,
+            by: Some(7),
+        },
+    )
+    .await;
+    v
+}
+
+fn failed(reason: FailReason) -> TunnelInfo {
+    let mut t = tunnel(1, TunnelState::Failed);
+    t.reason = Some(reason);
+    t
+}
+
+/// Typed values are written only once the Tunnel is up.
+#[tokio::test]
+async fn keychain_saves_typed_values_at_up() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alice\ns3cr3t\n")
+        .await
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    let v = accept_answer(&mut peer, 2, 1).await;
+    assert_eq!(v["password"], "s3cr3t");
+    assert!(kc.items().is_empty(), "nothing saved before up");
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        kc.items(),
+        [
+            item("office/password", "s3cr3t", false),
+            item("office/username", "alice", false)
+        ]
+    );
+    assert!(
+        out.stderr.contains("Saved password, username for office"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("tunnelkeeper forget office"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stdout.contains("s3cr3t") && !out.stderr.contains("s3cr3t"));
+}
+
+#[tokio::test]
+async fn keychain_no_save_flag_writes_nothing() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[]);
+    let mut child = kc
+        .cli(&fake, &["connect", "office", "--no-save"])
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alice\ns3cr3t\n")
+        .await
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    accept_answer(&mut peer, 2, 1).await;
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(kc.items().is_empty());
+}
+
+/// Every field saved and fresh: answered with no input at all.
+#[tokio::test]
+async fn keychain_answers_silently() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "pw", false),
+    ]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    drop(child.stdin.take()); // EOF: any read would fail
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    let v = accept_answer(&mut peer, 2, 1).await;
+    assert_eq!(
+        (v["username"].as_str(), v["password"].as_str()),
+        ("alice", "pw")
+    );
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("using saved credentials"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Saved "),
+        "nothing new to save: {}",
+        out.stderr
+    );
+}
+
+/// auth_failed after a silent answer: items marked stale, not deleted.
+#[tokio::test]
+async fn keychain_auth_failed_marks_stale() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "old", false),
+    ]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    accept_answer(&mut peer, 2, 1).await;
+    peer.event(3, Event::Tunnel(failed(FailReason::AuthFailed)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert_eq!(
+        kc.items(),
+        [
+            item("office/password", "old", true),
+            item("office/username", "alice", true)
+        ]
+    );
+}
+
+/// Other failures leave saved items alone.
+#[tokio::test]
+async fn keychain_other_failure_keeps_items_fresh() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "pw", false),
+    ]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    accept_answer(&mut peer, 2, 1).await;
+    peer.event(3, Event::Tunnel(failed(FailReason::ReconnectExhausted)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(1));
+    assert!(kc.items().iter().all(|(_, _, s)| !s));
+}
+
+/// The same prompt again after a silent answer = refused: the user is
+/// asked (no second silent try), and the new value replaces the stale one.
+#[tokio::test]
+async fn keychain_reask_goes_to_user_and_replaces() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "old", false),
+    ]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alice\nnew-pw\n")
+        .await
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    let v = accept_answer(&mut peer, 2, 1).await;
+    assert_eq!(v["password"], "old");
+    peer.event(3, Event::Prompt(password_prompt(2, 7))).await;
+    let v = accept_answer(&mut peer, 4, 2).await;
+    assert_eq!(v["password"], "new-pw", "typed, not the saved value");
+    assert_eq!(
+        kc.items(),
+        [
+            item("office/password", "old", true),
+            item("office/username", "alice", true)
+        ],
+        "stale before up"
+    );
+    peer.event(5, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        kc.items(),
+        [
+            item("office/password", "new-pw", false),
+            item("office/username", "alice", false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn keychain_forget_removes_only_that_profile() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "pw", true),
+        ("home/password", "x", false),
+    ]);
+    let out = run(kc.cli(&fake, &["forget", "office"])).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(out.stderr.contains("removed 2"), "{}", out.stderr);
+    assert_eq!(kc.items(), [item("home/password", "x", false)]);
+    let out = run(kc.cli(&fake, &["forget", "office"])).await;
+    assert!(out.stderr.contains("nothing saved"), "{}", out.stderr);
+    let out = run(fake.cli(&["forget", "office"])).await;
+    assert_eq!(out.code, Some(1), "keychain off: {}", out.stderr);
+}
+
+/// The certificate prompt takes a .p12: a wrong password is asked again;
+/// the answer is PEM cert + key.
+#[tokio::test]
+async fn cert_prompt_accepts_pkcs12() {
+    let p12 = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tunnelkeeper-import/tests/fixtures/p12/"
+    );
+    let fake = Fake::new();
+    let mut child = fake.cli(&["connect", "office"]).spawn().unwrap();
+    let input = format!("{p12}legacy-rc2.p12\nwrong\ntunnelkeeper\n");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .await
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    let blob = |name: &str| PromptField {
+        name: name.into(),
+        label: None,
+        secret: true,
+        one_time: false,
+        blob: true,
+    };
+    let p = PromptInfo {
+        id: PromptId::new(1, 1),
+        tunnel: TunnelId::new(1, 1),
+        kind: PromptKind::Certificate,
+        fields: vec![blob("cert"), blob("key")],
+        login_url: None,
+        expires_in_s: 120,
+        requested_by: Some(7),
+    };
+    peer.event(1, Event::Prompt(p)).await;
+    let v = accept_answer(&mut peer, 2, 1).await;
+    let pem = |f: &str| std::fs::read_to_string(format!("{p12}{f}")).unwrap();
+    assert_eq!(v["cert"], pem("cert.pem"));
+    assert_eq!(v["key"], pem("key.pem"));
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(out.stderr.contains("Wrong password"), "{}", out.stderr);
+    assert!(!out.stderr.contains("PRIVATE KEY"));
+}
+
+/// `profile import --connect`: the file's credentials answer the prompt
+/// and are saved once the Tunnel is up (V33), not at import.
+#[tokio::test]
+async fn import_connect_saves_offers_after_up() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[]);
+    let src = fake.dir.path().join("office.ovpn");
+    std::fs::write(
+        &src,
+        "client\ndev tun\nremote vpn.example.com 1194\nauth-user-pass\n<auth-user-pass>\nbob\nfile-pw\n</auth-user-pass>\n",
+    )
+    .unwrap();
+    let child = kc
+        .cli(
+            &fake,
+            &["profile", "import", src.to_str().unwrap(), "--connect"],
+        )
+        .spawn()
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    let put = peer.request().await;
+    assert!(matches!(&put.command, Command::ProfilePut { name, .. } if name == "office"));
+    peer.reply(Reply::ok(put.id)).await;
+    assert!(kc.items().is_empty(), "nothing saved at import");
+    let mut peer = fake.accept(snapshot(8, vec![], vec![])).await;
+    let req = peer.request().await;
+    assert_eq!(
+        req.command,
+        Command::Connect {
+            profile: "office".into()
+        }
+    );
+    peer.reply(connect_reply(req.id)).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 8))).await;
+    let v = accept_answer(&mut peer, 2, 1).await;
+    assert_eq!(
+        (v["username"].as_str(), v["password"].as_str()),
+        ("bob", "file-pw")
+    );
+    assert!(kc.items().is_empty(), "nothing saved before up");
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        kc.items(),
+        [
+            item("office/password", "file-pw", false),
+            item("office/username", "bob", false)
+        ]
+    );
+    assert!(!out.stderr.contains("file-pw"));
+}
+
+#[tokio::test]
+async fn import_no_connect_keeps_nothing() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[]);
+    let src = fake.dir.path().join("office.ovpn");
+    std::fs::write(
+        &src,
+        "client\ndev tun\nremote vpn.example.com 1194\nauth-user-pass\n<auth-user-pass>\nbob\nfile-pw\n</auth-user-pass>\n",
+    )
+    .unwrap();
+    let child = kc
+        .cli(&fake, &["profile", "import", src.to_str().unwrap()])
+        .spawn()
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    let put = peer.request().await;
+    peer.reply(Reply::ok(put.id)).await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(out.stderr.contains("not saved"), "{}", out.stderr);
+    assert!(kc.items().is_empty());
 }

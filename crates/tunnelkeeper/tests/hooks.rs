@@ -1,5 +1,6 @@
 //! The hook subcommands as openconnect runs them (T25, I.cli): the real
 //! binary, through `/bin/sh -c` like openconnect's `--script`.
+#![forbid(unsafe_code)]
 
 use std::process::Command;
 
