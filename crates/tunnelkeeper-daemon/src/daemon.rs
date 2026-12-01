@@ -195,5 +195,45 @@ pub fn connect_spec(name: String, profile: &Profile, rev: String) -> ConnectSpec
             Settings::Openvpn(openvpn) => Some(openvpn.clone()),
             _ => None,
         },
+        globalprotect: match &profile.settings {
+            Settings::Globalprotect(gp) => Some(gp.clone()),
+            _ => None,
+        },
+        forti_ssl: match &profile.settings {
+            Settings::FortiSsl(forti) => Some(forti.clone()),
+            _ => None,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T25: GP and Forti SSL Profiles reach the openconnect adapter with
+    /// their own table; the other per-Engine slots stay empty.
+    #[test]
+    fn connect_spec_openconnect_settings() {
+        let gp = tunnelkeeper_profile::validate(
+            "version = 1\nprotocol = \"globalprotect\"\n[globalprotect]\nportal = \"portal.example.com\"\nclient_cert = true\n",
+        )
+        .unwrap();
+        let spec = connect_spec("gp".into(), &gp, "r".into());
+        assert_eq!(spec.engine, Engine::Openconnect);
+        assert!(spec.globalprotect.as_ref().is_some_and(|s| s.client_cert));
+        assert!(spec.forti_ssl.is_none() && spec.ipsec.is_none() && spec.openvpn.is_none());
+
+        let forti = tunnelkeeper_profile::validate(
+            "version = 1\nprotocol = \"forti_ssl\"\n[forti_ssl]\ngateway = \"vpn.example.com\"\nsaml = true\n",
+        )
+        .unwrap();
+        let spec = connect_spec("f".into(), &forti, "r".into());
+        assert_eq!(spec.engine, Engine::Openconnect);
+        assert!(
+            spec.forti_ssl
+                .as_ref()
+                .is_some_and(|s| s.saml && !s.client_cert)
+        );
+        assert!(spec.globalprotect.is_none());
     }
 }

@@ -210,6 +210,8 @@ pub fn spec(profile: &str, routes: Option<&[&str]>, domains: &[&str]) -> Connect
         ipv6_leak: Ipv6Leak::Block,
         ipsec: None,
         openvpn: None,
+        globalprotect: None,
+        forti_ssl: None,
     }
 }
 
@@ -234,6 +236,8 @@ pub fn ipsec_spec(profile: &str, remote_id: Option<&str>) -> ConnectSpec {
         engine: Engine::Charon,
         ipsec: Some(ipsec_settings(remote_id)),
         openvpn: None,
+        globalprotect: None,
+        forti_ssl: None,
         ..spec(profile, None, &[])
     }
 }
