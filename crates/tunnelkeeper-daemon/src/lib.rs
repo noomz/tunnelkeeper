@@ -11,6 +11,7 @@ pub mod epoch;
 pub mod hub;
 pub mod journal;
 pub mod launcher;
+pub mod openconnect;
 pub mod openvpn;
 pub mod profiles;
 pub mod prompts;
