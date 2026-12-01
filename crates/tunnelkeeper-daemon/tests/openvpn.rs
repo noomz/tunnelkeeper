@@ -627,6 +627,17 @@ async fn reconnect_holds_process() {
     m.send(&push).await;
     state(TunnelState::Up).await;
     assert_eq!(seen.lock().unwrap().started.len(), 1, "B14: one openvpn");
+
+    // auth-nocache: every renegotiation re-asks while up. The stored answer
+    // goes back with no prompt, twice: Resumed confirms it each time, so the
+    // second re-ask is not taken for a rejection.
+    for _ in 0..2 {
+        m.send(&[">PASSWORD:Need 'Auth' username/password"]).await;
+        m.expect(&creds).await;
+        state(TunnelState::Up).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(tunnels.info(&id).await.unwrap().state, TunnelState::Up);
     while let Ok(msg) = events.try_recv() {
         if let DaemonMsg::Event(frame) = msg {
             assert!(
