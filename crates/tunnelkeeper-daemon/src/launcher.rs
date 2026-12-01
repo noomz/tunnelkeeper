@@ -8,13 +8,18 @@
 //!   too when the build embeds Engine hashes (`TUNNELKEEPER_ENGINE_SHA256`).
 //! - The exit report comes after stdout + stderr reach EOF, so an adapter has
 //!   every line before it classifies the exit.
+//! - An Engine may run as another user ([`RunAs`], openconnect login, T25):
+//!   on macOS its checked copy then lives in a dir that user can reach
+//!   (`<runtime>-user`, root 0711, file 0555) but not list or write.
+//! - Prompts without a newline (openconnect) arrive as partial lines after
+//!   [`Spawn::prompt_quiet`] of silence.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::os::fd::{OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -23,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, watch};
 use tunnelkeeper_api::wire::Engine;
@@ -191,18 +196,25 @@ pub struct Launcher {
     /// macOS: root-only dir the checked copies run from.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     copies: PathBuf,
+    /// macOS: copies an unprivileged Engine runs from (root 0711, file 0555).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    user_copies: PathBuf,
 }
 
 static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
 
 impl Launcher {
     /// `runtime_dir` = `/var/run/tunnelkeeper` (§C.arch); copies go to
-    /// `engines/` inside it.
+    /// `engines/` inside it, copies run as another user to the sibling
+    /// `<runtime_dir>-user` (the runtime dir is closed to nobody).
     pub fn new(helpers: Option<PathBuf>, trust: Trust, runtime_dir: &Path) -> Self {
+        let mut user = runtime_dir.as_os_str().to_owned();
+        user.push("-user");
         Self {
             helpers,
             trust,
             copies: runtime_dir.join("engines"),
+            user_copies: user.into(),
         }
     }
 
@@ -221,23 +233,36 @@ impl Launcher {
     /// Copies an earlier Daemon left (its Engines died with it). Call before
     /// any Engine of this Daemon runs.
     pub fn clear_copies(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.copies) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
+        for dir in [&self.copies, &self.user_copies] {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 
     /// Check `engine` per V12. The result is the only way to spawn it.
     pub fn verify(&self, engine: Engine) -> Result<Verified, Refused> {
+        self.verify_for(engine, Copies::Private)
+    }
+
+    /// [`Launcher::verify`] for an Engine that will run as [`RunAs`]: on
+    /// macOS its copy goes where that user can exec it.
+    pub fn verify_unprivileged(&self, engine: Engine) -> Result<Verified, Refused> {
+        self.verify_for(engine, Copies::User)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn verify_for(&self, engine: Engine, copies: Copies) -> Result<Verified, Refused> {
         let helpers = self.helpers.as_ref().ok_or(Refused::NoBundle)?;
         let path = helpers.join(file_name(engine));
         let result = match &self.trust {
             #[cfg(target_os = "macos")]
             Trust::Signer { leaf } => {
                 let leaf = leaf.as_deref().ok_or(Refused::NoOwnSigner)?;
-                let copy = self.copy(&path, engine)?;
+                let copy = self.copy(&path, engine, copies)?;
                 match check_signed(&copy, &identifier(engine), leaf) {
                     Ok(()) => Ok(Verified {
                         engine,
@@ -267,12 +292,14 @@ impl Launcher {
     /// A fresh copy in the private dir: nobody but us can swap it between
     /// check and exec. One file per spawn; never overwritten while it runs.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    fn copy(&self, from: &Path, engine: Engine) -> Result<PathBuf, Refused> {
-        ensure_private_dir(&self.copies)?;
+    fn copy(&self, from: &Path, engine: Engine, copies: Copies) -> Result<PathBuf, Refused> {
+        let dir = match copies {
+            Copies::Private => &self.copies,
+            Copies::User => &self.user_copies,
+        };
+        ensure_copy_dir(dir, copies)?;
         let n = COPY_SEQ.fetch_add(1, Ordering::Relaxed);
-        let to = self
-            .copies
-            .join(format!("{}.{}.{n}", file_name(engine), std::process::id()));
+        let to = dir.join(format!("{}.{}.{n}", file_name(engine), std::process::id()));
         let mut src = std::fs::File::open(from).map_err(|e| Refused::Missing(from.into(), e))?;
         let mut dst = {
             use std::os::unix::fs::OpenOptionsExt;
@@ -283,7 +310,18 @@ impl Launcher {
                 .open(&to)
                 .map_err(Refused::Copy)?
         };
-        if let Err(e) = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+        // Read + exec for the unprivileged user; written by nobody but us.
+        let mode = match copies {
+            Copies::Private => None,
+            Copies::User => Some(0o555),
+        };
+        let done = io::copy(&mut src, &mut dst)
+            .and_then(|_| dst.sync_all())
+            .and_then(|()| match mode {
+                Some(m) => dst.set_permissions(std::fs::Permissions::from_mode(m)),
+                None => Ok(()),
+            });
+        if let Err(e) = done {
             let _ = std::fs::remove_file(&to);
             return Err(Refused::Copy(e));
         }
@@ -291,18 +329,34 @@ impl Launcher {
     }
 }
 
-/// `dir` exists (made 0700 if missing), is a real dir owned by our euid,
-/// with no group/other bits.
-fn ensure_private_dir(dir: &Path) -> Result<(), Refused> {
+/// Which copy dir an Engine runs from (macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Copies {
+    /// Root only: 0700.
+    Private,
+    /// Others may exec a file whose name they know, not list or write: 0711.
+    User,
+}
+
+/// `dir` exists (made if missing), is a real dir owned by our euid, and its
+/// group/other bits are exactly none (`Private`) or exec only (`User`).
+fn ensure_copy_dir(dir: &Path, copies: Copies) -> Result<(), Refused> {
     use std::os::unix::fs::DirBuilderExt;
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
+    let (mode, others) = match copies {
+        Copies::Private => (0o700, 0),
+        Copies::User => (0o711, 0o011),
+    };
+    match std::fs::DirBuilder::new().mode(mode).create(dir) {
+        // The umask may have cut the exec bits.
+        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+            .map_err(Refused::Copy)?,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(Refused::Copy(e)),
     }
     let meta = std::fs::symlink_metadata(dir).map_err(Refused::Copy)?;
-    let ours =
-        meta.is_dir() && meta.uid() == nix::unistd::geteuid().as_raw() && meta.mode() & 0o077 == 0;
+    let ours = meta.is_dir()
+        && meta.uid() == nix::unistd::geteuid().as_raw()
+        && meta.mode() & 0o077 == others;
     if ours {
         Ok(())
     } else {
@@ -394,6 +448,48 @@ pub enum Stream {
 pub struct Line {
     pub stream: Stream,
     pub text: String,
+    /// No newline yet, then [`Spawn::prompt_quiet`] of silence: a prompt
+    /// waiting on stdin. Its bytes are not repeated in the next line.
+    pub partial: bool,
+}
+
+/// The user an Engine runs as: setgid, setgroups (none), setuid before exec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunAs {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl RunAs {
+    /// `nobody` with its primary group (`nogroup` on Debian, `nobody` on
+    /// Arch and macOS), as openvpn's `--group` (T24).
+    pub fn nobody() -> Option<Self> {
+        let user = nix::unistd::User::from_name("nobody").ok().flatten()?;
+        Some(Self {
+            uid: user.uid.as_raw(),
+            gid: user.gid.as_raw(),
+        })
+    }
+}
+
+/// Env var naming the fd an Engine hook writes its report to (I.cli
+/// `engine-hook`).
+pub const HOOK_FD_ENV: &str = "TUNNELKEEPER_HOOK_FD";
+/// The fd number of the hook pipe in the Engine (and the hooks it runs).
+pub const HOOK_FD: RawFd = 3;
+
+/// A pipe for `engine-hook` reports (openconnect `--script`, T25): the
+/// write end becomes fd [`HOOK_FD`] in the Engine, inherited by the hooks it
+/// runs, named by [`HOOK_FD_ENV`]. Returns the read end; it reaches EOF when
+/// the Engine and every hook have exited.
+pub fn hook_pipe(spawn: &mut Spawn) -> io::Result<tokio::net::unix::pipe::Receiver> {
+    // CLOEXEC on both ends: no other child spawned meanwhile inherits them.
+    let (read, write) = std::io::pipe()?;
+    spawn.fds.push((write.into(), HOOK_FD));
+    spawn
+        .env
+        .push((HOOK_FD_ENV.into(), HOOK_FD.to_string().into()));
+    tokio::net::unix::pipe::Receiver::from_owned_fd(read.into())
 }
 
 /// How to run a verified Engine.
@@ -405,6 +501,10 @@ pub struct Spawn {
     pub stdin: bool,
     /// Extra fds: `(fd, n)` appears as fd `n` ≥ 3 in the Engine.
     pub fds: Vec<(OwnedFd, RawFd)>,
+    /// Run as this user (macOS: from the unprivileged copy dir).
+    pub user: Option<RunAs>,
+    /// Deliver a partial line after this much silence (prompt detection).
+    pub prompt_quiet: Option<Duration>,
     pub redact: Redact,
     /// Raw lines for the adapter, all sent before the exit report.
     pub lines: Option<mpsc::UnboundedSender<Line>>,
@@ -418,6 +518,8 @@ impl Spawn {
             env: Vec::new(),
             stdin: false,
             fds: Vec::new(),
+            user: None,
+            prompt_quiet: None,
             redact,
             lines: None,
             grace: STOP_GRACE,
@@ -493,6 +595,11 @@ impl Verified {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(user) = spawn.user {
+            use std::os::unix::process::CommandExt;
+            // std: setgid, then (as root) setgroups(0), then setuid.
+            std_cmd.gid(user.gid).uid(user.uid);
+        }
         tunnelkeeper_platform::child::map_fds(&mut std_cmd, spawn.fds)?;
         let mut cmd = tokio::process::Command::from(std_cmd);
         cmd.kill_on_drop(true);
@@ -506,6 +613,7 @@ impl Verified {
                 s,
                 Stream::Stdout,
                 self.engine,
+                spawn.prompt_quiet,
                 spawn.redact.clone(),
                 spawn.lines.clone(),
             ))
@@ -515,6 +623,7 @@ impl Verified {
                 s,
                 Stream::Stderr,
                 self.engine,
+                spawn.prompt_quiet,
                 spawn.redact,
                 spawn.lines,
             ))
@@ -550,7 +659,11 @@ pub trait Spawner: Send + Sync + 'static {
 
 impl Spawner for Launcher {
     fn spawn(&self, engine: Engine, spawn: Spawn) -> Result<Running, String> {
-        let verified = self.verify(engine).map_err(|e| e.to_string())?;
+        let verified = match spawn.user {
+            None => self.verify(engine),
+            Some(_) => self.verify_unprivileged(engine),
+        };
+        let verified = verified.map_err(|e| e.to_string())?;
         verified.spawn(spawn).map_err(|e| e.to_string())
     }
 }
@@ -643,30 +756,56 @@ async fn terminate(child: &mut Child, grace: Duration) -> io::Result<ExitStatus>
     }
 }
 
+/// Lines of one stream until EOF; the last one may lack a newline. With
+/// `quiet`, bytes without a newline go out as a partial line once the
+/// stream has been silent that long.
 async fn pump(
-    stream: impl AsyncRead + Unpin,
+    mut stream: impl AsyncRead + Unpin,
     which: Stream,
     engine: Engine,
+    quiet: Option<Duration>,
     redact: Redact,
     lines: Option<mpsc::UnboundedSender<Line>>,
 ) {
-    let mut reader = BufReader::new(stream);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(&buf);
+    let emit = |bytes: &[u8], partial: bool| {
+        let text = String::from_utf8_lossy(bytes);
         let text = text.trim_end_matches(['\n', '\r']);
         log_line(engine, which, &redact(text));
         if let Some(tx) = &lines {
             let _ = tx.send(Line {
                 stream: which,
                 text: text.to_owned(),
+                partial,
             });
         }
+    };
+    let mut pending = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        // AsyncReadExt::read is cancel-safe: a timeout loses no bytes.
+        let read = match quiet.filter(|_| !pending.is_empty()) {
+            Some(quiet) => match tokio::time::timeout(quiet, stream.read(&mut chunk)).await {
+                Ok(read) => read,
+                Err(_) => {
+                    emit(&pending, true);
+                    pending.clear();
+                    continue;
+                }
+            },
+            None => stream.read(&mut chunk).await,
+        };
+        let n = match read {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.extend_from_slice(&chunk[..n]);
+        while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+            emit(&pending[..=end], false);
+            pending.drain(..=end);
+        }
+    }
+    if !pending.is_empty() {
+        emit(&pending, false);
     }
 }
 
@@ -893,6 +1032,20 @@ mod tests {
         assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0);
         let mode = std::fs::metadata(&copies).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o700);
+        // Unprivileged copies: same check, dir exec-only for others.
+        assert!(matches!(
+            l.verify_unprivileged(Engine::Charon),
+            Err(Refused::Signature(_))
+        ));
+        let user_copies = root.join("run-user");
+        assert_eq!(std::fs::read_dir(&user_copies).unwrap().count(), 0);
+        let mode = std::fs::metadata(&user_copies).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o711);
+        std::fs::set_permissions(&user_copies, std::fs::Permissions::from_mode(0o751)).unwrap();
+        assert!(matches!(
+            l.verify_unprivileged(Engine::Charon),
+            Err(Refused::CopyDir(_))
+        ));
         // Positive control: identifier + leaf of an Apple binary.
         assert!(check_signed(Path::new("/bin/sleep"), "com.apple.sleep", &apple_leaf).is_ok());
         assert!(matches!(
@@ -964,10 +1117,34 @@ mod tests {
             0,
             "copy removed after exit"
         );
+        // Run as another user: the copy is root 0555 in the 0711 dir.
+        let verified = launcher.verify_unprivileged(Engine::Charon).unwrap();
+        let user_copies = dir.path().join("run-user");
+        let copy = std::fs::read_dir(&user_copies)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::metadata(&copy).unwrap().mode() & 0o777, 0o555);
+        assert_eq!(
+            std::fs::metadata(&user_copies).unwrap().mode() & 0o777,
+            0o711
+        );
+        let exit = verified
+            .spawn(Spawn::new(vec!["0".into()], same()))
+            .unwrap()
+            .handle
+            .exited()
+            .await;
+        assert_eq!(exit.code, Some(0), "{exit:?}");
+        assert!(!copy.exists(), "user copy removed after exit");
         // A copy an earlier Daemon left goes at start.
         std::fs::write(copies.join("charon.1.0"), "stale").unwrap();
+        std::fs::write(user_copies.join("charon.1.0"), "stale").unwrap();
         launcher.clear_copies();
         assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&user_copies).unwrap().count(), 0);
     }
 
     /// Throwaway self-signed code-signing identity in a temp keychain (not
@@ -1077,6 +1254,118 @@ codesign -f -s "$H" --keychain "$W/tk.keychain" -i space.noomz.tunnelkeeper.engi
                 (Stream::Stderr, "err".into())
             ]
         );
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<Line>) -> Vec<(String, bool)> {
+        let mut got = Vec::new();
+        while let Ok(l) = rx.try_recv() {
+            got.push((l.text, l.partial));
+        }
+        got
+    }
+
+    /// openconnect prompts on stderr with no newline, then blocks on stdin
+    /// (T25): the prompt arrives as a partial line; the answer's output
+    /// starts a fresh line.
+    #[tokio::test]
+    async fn prompt_without_newline_arrives_after_quiet() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut running = run(
+            "printf 'Password: ' >&2; read a; printf 'got %s\\n' \"$a\" >&2",
+            |s| {
+                s.stdin = true;
+                s.prompt_quiet = Some(Duration::from_millis(100));
+                s.lines = Some(tx);
+            },
+        );
+        let prompt = rx.recv().await.unwrap();
+        assert_eq!(
+            (prompt.stream, prompt.text.as_str(), prompt.partial),
+            (Stream::Stderr, "Password: ", true)
+        );
+        let mut stdin = running.stdin.take().unwrap();
+        stdin.write_all(b"pw\n").await.unwrap();
+        running.handle.exited().await;
+        assert_eq!(drain(&mut rx), [("got pw".into(), false)]);
+    }
+
+    /// A line written in pieces faster than the quiet stays one line.
+    #[tokio::test]
+    async fn quick_pieces_stay_one_line() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let running = run("printf ab; sleep 0.05; printf 'c\\n'; printf tail", |s| {
+            s.prompt_quiet = Some(Duration::from_millis(500));
+            s.lines = Some(tx);
+        });
+        running.handle.exited().await;
+        assert_eq!(
+            drain(&mut rx),
+            [("abc".into(), false), ("tail".into(), false)]
+        );
+    }
+
+    /// Without `prompt_quiet` a stalled line waits for its newline.
+    #[tokio::test]
+    async fn no_partial_lines_unless_asked() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let running = run("printf ab; sleep 0.3; echo c", |s| s.lines = Some(tx));
+        running.handle.exited().await;
+        assert_eq!(drain(&mut rx), [("abc".into(), false)]);
+    }
+
+    /// The hook pipe reaches the Engine at fd 3, named in its env, and the
+    /// hooks it runs (grandchildren) inherit it.
+    #[tokio::test]
+    async fn hook_pipe_reaches_engine_and_its_hooks() {
+        use tokio::io::AsyncReadExt as _;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut hook = None;
+        let running = run(
+            "echo \"$TUNNELKEEPER_HOOK_FD\"; /bin/sh -c 'echo from-hook >&3'",
+            |s| {
+                hook = Some(hook_pipe(s).unwrap());
+                s.lines = Some(tx);
+            },
+        );
+        let mut report = String::new();
+        hook.unwrap().read_to_string(&mut report).await.unwrap();
+        assert_eq!(report, "from-hook\n");
+        running.handle.exited().await;
+        assert_eq!(drain(&mut rx), [("3".into(), false)]);
+    }
+
+    /// `user` sets uid and gid before exec. As root (L1) the Engine runs as
+    /// nobody with no supplementary groups; otherwise as ourselves.
+    #[tokio::test]
+    async fn runs_as_given_user() {
+        let me = RunAs {
+            uid: nix::unistd::getuid().as_raw(),
+            gid: nix::unistd::getgid().as_raw(),
+        };
+        let user = if me.uid == 0 {
+            RunAs::nobody().expect("nobody exists")
+        } else {
+            me
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let running = run("id -u; id -g; id -G", |s| {
+            s.user = Some(user);
+            s.lines = Some(tx);
+        });
+        assert_eq!(running.handle.exited().await.code, Some(0));
+        let got: Vec<String> = drain(&mut rx).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(got[0], user.uid.to_string());
+        assert_eq!(got[1], user.gid.to_string());
+        if me.uid == 0 {
+            assert_eq!(got[2], user.gid.to_string(), "supplementary groups dropped");
+        }
+    }
+
+    #[test]
+    fn nobody_resolves() {
+        let nobody = RunAs::nobody().expect("nobody exists");
+        assert_ne!(nobody.uid, 0);
+        assert_ne!(nobody.gid, 0);
     }
 
     #[tokio::test]
