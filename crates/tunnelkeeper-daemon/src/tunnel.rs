@@ -44,6 +44,10 @@ pub struct ConnectSpec {
     pub ipsec: Option<Ipsec>,
     /// `[openvpn]`: what the openvpn2 adapter connects with. None for other Engines.
     pub openvpn: Option<tunnelkeeper_profile::Openvpn>,
+    /// `[globalprotect]`: what the openconnect adapter connects with. None for other Profiles.
+    pub globalprotect: Option<tunnelkeeper_profile::Globalprotect>,
+    /// `[forti_ssl]`: what the openconnect adapter connects with. None for other Profiles.
+    pub forti_ssl: Option<tunnelkeeper_profile::FortiSsl>,
 }
 
 impl ConnectSpec {
@@ -419,6 +423,8 @@ mod tests {
                 ipv6_leak: Ipv6Leak::Block,
                 ipsec: None,
                 openvpn: None,
+                globalprotect: None,
+                forti_ssl: None,
             },
         )
     }

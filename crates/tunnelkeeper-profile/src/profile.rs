@@ -135,6 +135,8 @@ pub struct Globalprotect {
     pub gateway: Option<String>,
     pub hip: bool,
     pub server_cert_sha256: Option<String>,
+    /// The Tunnel needs a client certificate + key, prompted at connect.
+    pub client_cert: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +144,10 @@ pub struct FortiSsl {
     pub gateway: String,
     pub realm: Option<String>,
     pub server_cert_sha256: Option<String>,
+    /// The Tunnel needs a client certificate + key, prompted at connect.
+    pub client_cert: bool,
+    /// SAML login: the Client returns the `SVPNCOOKIE`; no password prompt.
+    pub saml: bool,
 }
 
 impl Profile {
@@ -407,7 +413,7 @@ fn cert_pin(f: &mut Fields<'_>, errs: &mut Errors) -> Option<String> {
     } else {
         errs.add(
             f.path("server_cert_sha256"),
-            "expected 64 hex digits (SHA-256 of the certificate)",
+            "expected 64 hex digits (SHA-256 of the Gateway's DER SubjectPublicKeyInfo)",
         );
         None
     }
@@ -419,12 +425,14 @@ fn globalprotect(t: &Table, errs: &mut Errors) -> Option<Globalprotect> {
     let gateway = server(&mut f, "gateway", false, errs);
     let hip = f.bool("hip", errs).unwrap_or(false);
     let server_cert_sha256 = cert_pin(&mut f, errs);
+    let client_cert = f.bool("client_cert", errs).unwrap_or(false);
     f.finish(errs);
     Some(Globalprotect {
         portal: portal?,
         gateway,
         hip,
         server_cert_sha256,
+        client_cert,
     })
 }
 
@@ -445,10 +453,14 @@ fn forti_ssl(t: &Table, errs: &mut Errors) -> Option<FortiSsl> {
         ok.then(|| r.to_owned())
     });
     let server_cert_sha256 = cert_pin(&mut f, errs);
+    let client_cert = f.bool("client_cert", errs).unwrap_or(false);
+    let saml = f.bool("saml", errs).unwrap_or(false);
     f.finish(errs);
     Some(FortiSsl {
         gateway: gateway?,
         realm,
         server_cert_sha256,
+        client_cert,
+        saml,
     })
 }

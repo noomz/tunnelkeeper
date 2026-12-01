@@ -439,6 +439,51 @@ fn names() {
     }
 }
 
+/// T25: GP `client_cert`, Forti `client_cert` + `saml` are optional bools
+/// (default false); `saml` exists only for Forti SSL.
+#[test]
+fn openconnect_flags() {
+    let gp = |extra: &str| {
+        format!(
+            "version = 1\nprotocol = \"globalprotect\"\n[globalprotect]\nportal = \"portal.example.com\"\n{extra}"
+        )
+    };
+    let forti = |extra: &str| {
+        format!(
+            "version = 1\nprotocol = \"forti_ssl\"\n[forti_ssl]\ngateway = \"vpn.example.com\"\n{extra}"
+        )
+    };
+    let gp_cert = |t: &str| match ok(t).settings {
+        Settings::Globalprotect(s) => s.client_cert,
+        _ => unreachable!(),
+    };
+    let forti_flags = |t: &str| match ok(t).settings {
+        Settings::FortiSsl(s) => (s.client_cert, s.saml),
+        _ => unreachable!(),
+    };
+    assert!(!gp_cert(&gp("")));
+    assert!(gp_cert(&gp("client_cert = true\n")));
+    assert_eq!(forti_flags(&forti("")), (false, false));
+    assert_eq!(
+        forti_flags(&forti("client_cert = true\nsaml = true\n")),
+        (true, true)
+    );
+    has(
+        &errs(&gp("client_cert = 1\n")),
+        "globalprotect.client_cert",
+        "true or false",
+    );
+    has(
+        &errs(&gp("saml = true\n")),
+        "globalprotect.saml",
+        "unknown key",
+    );
+    let e = errs(&forti("client_cert = \"yes\"\nsaml = \"no\"\n"));
+    has(&e, "forti_ssl.client_cert", "true or false");
+    has(&e, "forti_ssl.saml", "true or false");
+    assert_eq!(e.len(), 2, "{e:#?}");
+}
+
 /// T24: `client_cert` is an optional bool (default false); the cert and
 /// key themselves never sit in the Profile (V15).
 #[test]
