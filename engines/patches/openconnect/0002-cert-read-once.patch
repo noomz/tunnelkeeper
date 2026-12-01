@@ -1,0 +1,116 @@
+tunnelkeeper: read the client cert and key once per process and keep the
+bytes; every later open (PKCS#12 probe, PEM chain, key, each reconnect) gets
+an in-memory FILE. The Daemon passes them as one-shot pipes (/dev/fd/N).
+
+--- a/openssl.c
++++ b/openssl.c
+@@ -576,6 +576,82 @@
+ 	}
+ }
+ 
++/*
++ * tunnelkeeper 0002: the client cert and key may be one-shot pipes
++ * (/dev/fd/N). Each path is read once and its bytes kept for the life of the
++ * process; every open of that path (PKCS#12 probe, PEM chain, key, and again
++ * on each reconnect) gets a fresh in-memory FILE over those bytes.
++ */
++#define CERT_FILE_SLOTS 4
++static struct {
++	char *name;
++	unsigned char *data;
++	size_t len;
++} cert_files[CERT_FILE_SLOTS];
++
++static FILE *open_cert_file(struct openconnect_info *vpninfo, const char *fname)
++{
++	int i;
++
++	for (i = 0; i < CERT_FILE_SLOTS && cert_files[i].name; i++)
++		if (!strcmp(cert_files[i].name, fname))
++			goto found;
++	if (i == CERT_FILE_SLOTS) {
++		errno = ENOMEM;
++		return NULL;
++	} else {
++		FILE *f = openconnect_fopen_utf8(vpninfo, fname, "rb");
++		unsigned char *data = NULL, *grown;
++		size_t len = 0, cap = 0, n;
++
++		if (!f)
++			return NULL;
++		do {
++			if (len == cap) {
++				/* Grow by copy: no stale key bytes left in freed memory. */
++				cap = cap ? cap * 2 : 8192;
++				grown = malloc(cap);
++				if (!grown) {
++					if (data)
++						OPENSSL_cleanse(data, len);
++					free(data);
++					fclose(f);
++					errno = ENOMEM;
++					return NULL;
++				}
++				if (data) {
++					memcpy(grown, data, len);
++					OPENSSL_cleanse(data, len);
++					free(data);
++				}
++				data = grown;
++			}
++			n = fread(data + len, 1, cap - len, f);
++			len += n;
++		} while (n);
++		if (ferror(f) || !len) {
++			if (data)
++				OPENSSL_cleanse(data, len);
++			free(data);
++			fclose(f);
++			errno = len ? EIO : ENOENT;
++			return NULL;
++		}
++		fclose(f);
++		cert_files[i].name = strdup(fname);
++		if (!cert_files[i].name) {
++			OPENSSL_cleanse(data, len);
++			free(data);
++			errno = ENOMEM;
++			return NULL;
++		}
++		cert_files[i].data = data;
++		cert_files[i].len = len;
++	}
++ found:
++	return fmemopen(cert_files[i].data, cert_files[i].len, "rb");
++}
++
+ static int install_ssl_ctx_certs(struct openconnect_info *vpninfo, struct ossl_cert_info *oci)
+ {
+ 	X509 *cert = oci->cert;
+@@ -815,7 +891,7 @@
+ 				struct ossl_cert_info *oci)
+ {
+ 	BIO *b;
+-	FILE *f = openconnect_fopen_utf8(vpninfo, certinfo->cert, "rb");
++	FILE *f = open_cert_file(vpninfo, certinfo->cert);
+ 	STACK_OF(X509) *extra_certs = NULL;
+ 	char buf[200];
+ 
+@@ -967,7 +1043,7 @@
+ 	if (strncmp(certinfo->cert, "keystore:", 9)) {
+ 		PKCS12 *p12;
+ 
+-		f = openconnect_fopen_utf8(vpninfo, certinfo->cert, "rb");
++		f = open_cert_file(vpninfo, certinfo->cert);
+ 		if (!f) {
+ 			vpn_progress(vpninfo, PRG_ERR,
+ 				     _("Failed to open certificate file %s: %s\n"),
+@@ -1027,7 +1103,7 @@
+ 	if (!strncmp(certinfo->key, "pkcs11:", 7))
+ 		return load_pkcs11_key(vpninfo, certinfo, &oci->key);
+ 
+-	f = openconnect_fopen_utf8(vpninfo, certinfo->key, "rb");
++	f = open_cert_file(vpninfo, certinfo->key);
+ 	if (!f) {
+ 		vpn_progress(vpninfo, PRG_ERR,
+ 			     _("Failed to open private key file %s: %s\n"),
