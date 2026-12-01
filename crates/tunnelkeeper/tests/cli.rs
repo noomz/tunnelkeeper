@@ -920,7 +920,7 @@ async fn keychain_auth_failed_marks_stale() {
         ("office/username", "alice", false),
         ("office/password", "old", false),
     ]);
-    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    let child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
     let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
     expect_connect(&mut peer).await;
     peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
@@ -946,7 +946,7 @@ async fn keychain_other_failure_keeps_items_fresh() {
         ("office/username", "alice", false),
         ("office/password", "pw", false),
     ]);
-    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    let child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
     let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
     expect_connect(&mut peer).await;
     peer.event(1, Event::Prompt(password_prompt(1, 7))).await;

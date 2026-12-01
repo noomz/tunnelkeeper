@@ -86,7 +86,7 @@ pub fn pkcs12_from_base64(text: &str) -> Option<Zeroizing<Vec<u8>>> {
 /// a copy behind).
 fn pem(label: &str, der: &[u8]) -> Zeroizing<String> {
     let mut b64 = Zeroizing::new(String::with_capacity(der.len().div_ceil(3) * 4));
-    STANDARD.encode_string(der, &mut *b64);
+    STANDARD.encode_string(der, &mut b64);
     let lines = b64.len().div_ceil(64);
     let mut out = Zeroizing::new(String::with_capacity(
         b64.len() + lines + 2 * (label.len() + 17),

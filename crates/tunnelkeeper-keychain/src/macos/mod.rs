@@ -156,11 +156,11 @@ fn access(trusted: &[PathBuf], label: &str) -> Result<CFRetained<SecAccess>, Sto
         // SAFETY: `c` is a NUL-terminated path; `app` a valid out-pointer.
         let status =
             unsafe { SecTrustedApplication::create_from_path(c.as_ptr(), NonNull::from(&mut app)) };
-        if status == 0 {
-            if let Some(p) = NonNull::new(app) {
-                // SAFETY: a Create function hands back a +1 reference.
-                apps.push(unsafe { CFRetained::from_raw(p) });
-            }
+        if status == 0
+            && let Some(p) = NonNull::new(app)
+        {
+            // SAFETY: a Create function hands back a +1 reference.
+            apps.push(unsafe { CFRetained::from_raw(p) });
         }
     }
     let list = CFArray::from_retained_objects(&apps);
@@ -199,7 +199,7 @@ impl Store for Keychain {
                 kSecMatchLimitOne,
             )
         };
-        let q = query(profile, Some(field), &[(rd, &yes), (ra, &yes), (lim, one)]);
+        let q = query(profile, Some(field), &[(rd, yes), (ra, yes), (lim, one)]);
         let Some(found) = copy_matching(&q)? else {
             return Ok(None);
         };
@@ -271,7 +271,7 @@ impl Store for Keychain {
                 kSecAttrAccount,
             )
         };
-        let q = query(profile, None, &[(ra, &yes), (lim, all)]);
+        let q = query(profile, None, &[(ra, yes), (lim, all)]);
         let Some(found) = copy_matching(&q)? else {
             return Ok(0);
         };
@@ -283,10 +283,10 @@ impl Store for Keychain {
         let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
         let mut n = 0;
         for d in list.to_vec() {
-            if let Some(acct) = string_of(&d, k_acct) {
-                if delete(profile, &acct)? {
-                    n += 1;
-                }
+            if let Some(acct) = string_of(&d, k_acct)
+                && delete(profile, &acct)?
+            {
+                n += 1;
             }
         }
         Ok(n)
