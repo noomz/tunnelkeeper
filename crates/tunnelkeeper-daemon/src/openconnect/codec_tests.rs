@@ -249,7 +249,8 @@ fn login_output() {
 }
 
 #[test]
-fn stdin_values() {
+/// V37: a value that would spill into the next stdin line is refused.
+fn answer_line_injection() {
     assert_eq!(stdin_line("hunter2").unwrap().as_str(), "hunter2\n");
     assert_eq!(stdin_line("").unwrap().as_str(), "\n");
     for bad in ["a\nb", "a\rb", "a\0b", "pw\n"] {
