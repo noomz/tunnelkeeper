@@ -2,11 +2,18 @@
 #![forbid(unsafe_code)]
 use std::process::ExitCode;
 
+mod hip;
+mod hook;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["daemon", "run"] => daemon_run(),
+        ["engine-hook", ..] => hook::engine_hook(),
+        ["hip-report", rest @ ..] => hip::hip_report(rest),
+        // openconnect execs its `--csd-wrapper` (us) with HIP argv only.
+        [first, ..] if hip::FIRST_ARGS.contains(first) => hip::hip_report(&args),
         _ => {
             eprintln!("tunnelkeeper: not implemented yet");
             ExitCode::from(2)
