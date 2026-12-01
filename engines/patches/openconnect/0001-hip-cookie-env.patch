@@ -1,0 +1,18 @@
+tunnelkeeper: pass the GP HIP cookie to the --csd-wrapper in env COOKIE, not
+argv (ps-visible to every local user). tunnelkeeper hip-report reads it there.
+
+--- a/gpst.c
++++ b/gpst.c
+@@ -1010,8 +1010,10 @@
+ 			exit(1);
+ 
+ 		hip_argv[i++] = openconnect_utf8_to_legacy(vpninfo, vpninfo->csd_wrapper);
+-		hip_argv[i++] = "--cookie";
+-		hip_argv[i++] = vpninfo->cookie;
++		/* tunnelkeeper 0001: the cookie goes in env COOKIE, not argv, where
++		 * any local user could read it with ps. */
++		if (setenv("COOKIE", vpninfo->cookie, 1))
++			goto out;
+ 		if (vpninfo->ip_info.addr) {
+ 			hip_argv[i++] = "--client-ip";
+ 			hip_argv[i++] = vpninfo->ip_info.addr;
