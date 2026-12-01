@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use std::process::ExitCode;
 
+mod cli;
 mod hip;
 mod hook;
 
@@ -14,10 +15,7 @@ fn main() -> ExitCode {
         ["hip-report", rest @ ..] => hip::hip_report(rest),
         // openconnect execs its `--csd-wrapper` (us) with HIP argv only.
         [first, ..] if hip::FIRST_ARGS.contains(first) => hip::hip_report(&args),
-        _ => {
-            eprintln!("tunnelkeeper: not implemented yet");
-            ExitCode::from(2)
-        }
+        _ => cli::main(),
     }
 }
 
