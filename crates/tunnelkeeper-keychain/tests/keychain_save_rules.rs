@@ -239,41 +239,36 @@ fn other_failures_do_not_mark_stale() {
     }
 }
 
+/// The Daemon turns a re-asked cached secret into `auth_failed` itself, so
+/// a prompt the Client sees again is not a rejection (B25): it is answered
+/// from saved values again and nothing goes stale.
 #[test]
-fn reask_after_silent_marks_stale_and_asks_once_per_shape() {
+fn reask_reuses_saved_values() {
     let s = MemStore::default();
-    saved(&s, &[("username", "u"), ("password", "bad"), ("psk", "k")]);
+    saved(&s, &[("username", "u"), ("password", "p"), ("psk", "k")]);
     let mut v = vault(&s);
     silent(&mut v, &psk(1));
     silent(&mut v, &creds(2));
-    // Gateway asks the same thing again: the reused answer was refused.
-    let fill = v.fill(&creds(3));
-    assert!(!fill.is_silent());
-    assert_eq!(fill.ask.len(), 2, "asks every field of a refused shape");
     assert_eq!(
-        items(&s),
-        [
-            item("password", "bad", true),
-            item("psk", "k", false),
-            item("username", "u", true)
-        ],
-        "only the refused shape's fields go stale"
+        silent(&mut v, &creds(3)),
+        vals(&[("username", "u"), ("password", "p")])
     );
-    v.answered(fill, &vals(&[("username", "u"), ("password", "good")]));
-    // Refused again after a typed answer: still asked, never filled.
-    let fill = v.fill(&creds(4));
-    assert_eq!(fill.ask.len(), 2);
-    v.answered(fill, &vals(&[("username", "u"), ("password", "good2")]));
-    // Stale replaced once the new value works.
-    assert_eq!(v.up(), ["password", "username"]);
-    assert_eq!(
-        items(&s),
-        [
-            item("password", "good2", false),
-            item("psk", "k", false),
-            item("username", "u", false)
-        ]
+    // Password + OTP (mistyped OTP re-asked): password still reused.
+    let p = prompt(
+        4,
+        PromptKind::Password,
+        vec![field("password", true, false), field("otp", true, true)],
     );
+    type_in(&mut v, &p, &[("otp", "1")]);
+    type_in(&mut v, &p, &[("otp", "2")]);
+    assert!(v.up().is_empty());
+    assert!(items(&s).iter().all(|(_, _, st)| !st));
+    // A real rejection still marks every reused value stale.
+    let mut v = vault(&s);
+    silent(&mut v, &psk(5));
+    silent(&mut v, &creds(6));
+    v.failed(Some(FailReason::AuthFailed));
+    assert!(items(&s).iter().all(|(_, _, st)| *st));
 }
 
 #[test]
@@ -362,24 +357,8 @@ fn offers_answer_then_save_at_up() {
 }
 
 #[test]
-fn refused_offers_dropped_not_saved() {
-    let s = MemStore::default();
-    let mut v = vault(&s);
-    v.offer("username", Zeroizing::new("imp".into()));
-    v.offer("password", Zeroizing::new("wrong".into()));
-    silent(&mut v, &creds(1));
-    let fill = v.fill(&creds(2));
-    assert_eq!(fill.ask.len(), 2, "refused offers are not reused");
-    v.answered(fill, &vals(&[("username", "imp"), ("password", "right")]));
-    v.up();
-    assert_eq!(
-        items(&s),
-        [
-            item("password", "right", false),
-            item("username", "imp", false)
-        ]
-    );
-    // auth_failed with offers: nothing saved, nothing stale.
+fn rejected_offers_dropped_not_saved() {
+    // auth_failed with offers: nothing saved, nothing stale, offers gone.
     let s = MemStore::default();
     let mut v = vault(&s);
     v.offer("password", Zeroizing::new("wrong".into()));

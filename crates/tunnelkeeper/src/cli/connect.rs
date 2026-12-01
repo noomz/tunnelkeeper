@@ -281,6 +281,16 @@ impl Session {
                     .unwrap_or_default();
                 println!("{} up: {}{via}", t.id, t.profile);
                 println!("Disconnect with: tunnelkeeper disconnect {}", t.id);
+                // No terminal to ask on: save only with --save (B25).
+                if !self.vault.save_decided() && !term::stdin_is_tty() {
+                    if self.vault.has_held() && self.vault.has_store() {
+                        eprintln!(
+                            "Not saved (stdin is not a terminal); `tunnelkeeper connect --save {}` saves what you type",
+                            self.profile
+                        );
+                    }
+                    self.vault.set_save(false);
+                }
                 let saved = block_in_place(|| self.vault.up());
                 self.warn();
                 if !saved.is_empty() {
@@ -374,6 +384,12 @@ impl Session {
         let Some(mut a) = self.active.take() else {
             return;
         };
+        // Answered without the user (or already sent): nothing to show,
+        // and no read that a later secret could land in.
+        if a.sent || (a.ask.is_empty() && !a.filled.0.is_empty()) {
+            self.active = Some(a);
+            return;
+        }
         eprintln!("{}: {}", self.id, title(a.prompt.kind));
         if a.prompt.kind == PromptKind::Saml {
             match a.prompt.login_url.as_deref() {
@@ -568,6 +584,11 @@ impl Session {
         if self.send.as_ref().is_some_and(|(id, _)| *id == a.prompt.id) {
             self.send = None;
         }
+        // A read still pending is parked whatever happened to the prompt:
+        // the next prompt waits for its line.
+        if a.tag.is_some() {
+            self.stale = a.tag;
+        }
         if a.sent {
             return;
         }
@@ -578,7 +599,6 @@ impl Session {
             None => "closed",
         };
         if a.tag.is_some() {
-            self.stale = a.tag;
             eprintln!();
             eprintln!("Prompt {why}; press Enter to continue.");
         } else {

@@ -720,7 +720,7 @@ async fn saml_non_https_never_answered() {
 //
 // The debug build's file store (`TUNNELKEEPER_KEYCHAIN=file:<path>`) stands
 // in for the keychain; stdin is a pipe, so the save question never shows
-// and saving is on by default.
+// and nothing is saved without `--save` (B25).
 
 struct Kc {
     _dir: TempDir,
@@ -811,7 +811,10 @@ fn failed(reason: FailReason) -> TunnelInfo {
 async fn keychain_saves_typed_values_at_up() {
     let fake = Fake::new();
     let kc = Kc::new(&[]);
-    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    let mut child = kc
+        .cli(&fake, &["connect", "office", "--save"])
+        .spawn()
+        .unwrap();
     child
         .stdin
         .take()
@@ -955,49 +958,104 @@ async fn keychain_other_failure_keeps_items_fresh() {
     assert!(kc.items().iter().all(|(_, _, s)| !s));
 }
 
-/// The same prompt again after a silent answer = refused: the user is
-/// asked (no second silent try), and the new value replaces the stale one.
+/// The same prompt again (the Daemon could not reuse it) is answered from
+/// saved values again: not a rejection (B25), nothing goes stale.
 #[tokio::test]
-async fn keychain_reask_goes_to_user_and_replaces() {
+async fn keychain_reask_reuses_saved() {
     let fake = Fake::new();
     let kc = Kc::new(&[
         ("office/username", "alice", false),
-        ("office/password", "old", false),
+        ("office/password", "pw", false),
     ]);
     let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    drop(child.stdin.take());
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    accept_answer(&mut peer, 2, 1).await;
+    peer.event(3, Event::Prompt(password_prompt(2, 7))).await;
+    let v = accept_answer(&mut peer, 4, 2).await;
+    assert_eq!(v["password"], "pw");
+    peer.event(5, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(kc.items().iter().all(|(_, _, s)| !s));
+}
+
+/// A stale field is asked (the fresh one is filled); the new value
+/// replaces it once the Tunnel is up.
+#[tokio::test]
+async fn keychain_stale_asked_and_replaced() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "old", true),
+    ]);
+    let mut child = kc
+        .cli(&fake, &["connect", "office", "--save"])
+        .spawn()
+        .unwrap();
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(b"alice\nnew-pw\n")
+        .write_all(b"new-pw\n")
         .await
         .unwrap();
     let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
     expect_connect(&mut peer).await;
     peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
     let v = accept_answer(&mut peer, 2, 1).await;
-    assert_eq!(v["password"], "old");
-    peer.event(3, Event::Prompt(password_prompt(2, 7))).await;
-    let v = accept_answer(&mut peer, 4, 2).await;
-    assert_eq!(v["password"], "new-pw", "typed, not the saved value");
     assert_eq!(
-        kc.items(),
-        [
-            item("office/password", "old", true),
-            item("office/username", "alice", true)
-        ],
-        "stale before up"
+        (v["username"].as_str(), v["password"].as_str()),
+        ("alice", "new-pw")
     );
-    peer.event(5, Event::Tunnel(tunnel(1, TunnelState::Up)))
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
         .await;
     let out = finish(child).await;
     assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("username: alice (saved)"),
+        "{}",
+        out.stderr
+    );
     assert_eq!(
         kc.items(),
         [
             item("office/password", "new-pw", false),
             item("office/username", "alice", false)
         ]
+    );
+}
+
+/// No terminal and no flag: typed values are not saved (B25), and the
+/// CLI says how to save them.
+#[tokio::test]
+async fn keychain_non_tty_does_not_save() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"alice\ns3cr3t\n")
+        .await
+        .unwrap();
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+    accept_answer(&mut peer, 2, 1).await;
+    peer.event(3, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(kc.items().is_empty());
+    assert!(
+        out.stderr.contains("connect --save office"),
+        "{}",
+        out.stderr
     );
 }
 
@@ -1143,4 +1201,96 @@ async fn import_no_connect_keeps_nothing() {
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert!(out.stderr.contains("not saved"), "{}", out.stderr);
     assert!(kc.items().is_empty());
+}
+
+/// A prompt answered from saved values while an abandoned read is still
+/// pending: the Enter that ends that read must not re-show it or open a
+/// read of its own, so the next secret goes to a fresh no-echo read.
+#[tokio::test]
+async fn keychain_silent_answer_during_abandoned_read() {
+    let fake = Fake::new();
+    let kc = Kc::new(&[
+        ("office/username", "alice", false),
+        ("office/password", "pw", false),
+    ]);
+    let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let err = collect_stderr(&mut child);
+    let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+    expect_connect(&mut peer).await;
+    let mut otp = password_prompt(1, 7);
+    otp.kind = PromptKind::Otp;
+    otp.fields = vec![field("code", false)];
+    peer.event(1, Event::Prompt(otp)).await;
+    wait_for(&err, "one-time code needed").await;
+    peer.event(
+        2,
+        Event::PromptClosed {
+            id: PromptId::new(1, 1),
+            outcome: PromptOutcome::Answered,
+            by: Some(99),
+        },
+    )
+    .await;
+    peer.event(3, Event::Prompt(password_prompt(2, 7))).await;
+    let req = peer.request().await;
+    assert_eq!(
+        answer_of(&req).0,
+        PromptId::new(1, 2),
+        "answered from saved values"
+    );
+    // Enter for the abandoned read, before the saved answer's prompt closes.
+    stdin.write_all(b"\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !err.lock().unwrap().contains("Press Enter to dismiss"),
+        "{}",
+        err.lock().unwrap()
+    );
+    peer.reply(Reply::ok(req.id)).await;
+    peer.event(
+        4,
+        Event::PromptClosed {
+            id: PromptId::new(1, 2),
+            outcome: PromptOutcome::Answered,
+            by: Some(7),
+        },
+    )
+    .await;
+    peer.event(5, Event::Prompt(psk_prompt(3, 7))).await;
+    wait_for(&err, "pre-shared key needed").await;
+    stdin.write_all(b"the-psk\n").await.unwrap();
+    let req = peer.request().await;
+    let (prompt, v) = answer_of(&req);
+    assert_eq!(prompt, PromptId::new(1, 3));
+    assert_eq!(v["psk"], "the-psk");
+    peer.reply(Reply::ok(req.id)).await;
+    peer.event(6, Event::Tunnel(tunnel(1, TunnelState::Up)))
+        .await;
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", err.lock().unwrap());
+}
+
+fn psk_prompt(n: u64, requested_by: u64) -> PromptInfo {
+    PromptInfo {
+        id: PromptId::new(1, n),
+        tunnel: TunnelId::new(1, 1),
+        kind: PromptKind::Psk,
+        fields: vec![field("psk", true)],
+        login_url: None,
+        expires_in_s: 120,
+        requested_by: Some(requested_by),
+    }
+}
+
+/// An unknown `TUNNELKEEPER_KEYCHAIN` value switches saved credentials
+/// off instead of falling back to the real keychain.
+#[tokio::test]
+async fn keychain_unknown_env_fails_closed() {
+    let fake = Fake::new();
+    let mut c = fake.cli(&["forget", "office"]);
+    c.env("TUNNELKEEPER_KEYCHAIN", "Off");
+    let out = run(c).await;
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(out.stderr.contains("switched off"), "{}", out.stderr);
 }

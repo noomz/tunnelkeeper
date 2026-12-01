@@ -10,9 +10,14 @@ use tunnelkeeper_keychain::Store;
 /// JSON store for the CLI's own end-to-end tests, never in a release build.
 pub const ENV: &str = "TUNNELKEEPER_KEYCHAIN";
 
-/// The store to use, or None when switched off.
+/// The store to use, or None when switched off. A value this build does
+/// not know (a typo, `file:` in a release build) switches it off too: a
+/// run meant for a stand-in store never writes the real keychain.
 pub fn store() -> Option<Box<dyn Store>> {
-    let v = std::env::var(ENV).unwrap_or_default();
+    let Some(v) = std::env::var_os(ENV) else {
+        return Some(tunnelkeeper_keychain::user_store());
+    };
+    let v = v.to_string_lossy();
     if v == "off" {
         return None;
     }
@@ -20,7 +25,8 @@ pub fn store() -> Option<Box<dyn Store>> {
     if let Some(path) = v.strip_prefix("file:") {
         return Some(Box::new(file_store::FileStore::new(path.into())));
     }
-    Some(tunnelkeeper_keychain::user_store())
+    eprintln!("tunnelkeeper: {ENV}={v:?} is not `off`; saved credentials are switched off");
+    None
 }
 
 /// Where items go, for messages.
