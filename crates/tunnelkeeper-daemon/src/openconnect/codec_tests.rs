@@ -151,6 +151,15 @@ fn login_argv() {
         Some("portal:prelogin-cookie"),
     ));
     assert!(has(&a, &["--usergroup", "portal:prelogin-cookie"]));
+    // B21: --usergroup only counts on a URL without path.
+    let mut p = gp(None);
+    p.portal = "https://vpn.example.com/global-protect".into();
+    let a2 = strings(login_args(
+        &Target::globalprotect(&p),
+        ca,
+        Some("portal:prelogin-cookie"),
+    ));
+    assert_eq!(a2.last().unwrap(), "https://vpn.example.com");
     assert!(has(&a, &["-c", "/dev/fd/4", "-k", "/dev/fd/5"]));
 
     let f = Target::forti_ssl(&forti(Some("staff")));
@@ -300,8 +309,8 @@ fn answer_line_injection() {
 fn prompt_order() {
     use PromptAction::*;
     let run = |labels: &[&str]| -> Vec<PromptAction> {
-        let mut p = Prompts::default();
-        labels.iter().map(|l| p.next(l)).collect()
+        let mut p = Prompts::new(Flavor::Gp);
+        labels.iter().map(|l| p.next(l, None)).collect()
     };
     assert_eq!(run(&["Username: "]), [Username]);
     assert_eq!(
@@ -327,6 +336,29 @@ fn prompt_order() {
         run(&["Username: ", "Challenge: ", "Password: "]),
         [Username, Otp, Rejected]
     );
+    // B22: Forti HTML-form 2FA (label from Gateway HTML) is an OTP round;
+    // only the fixed 405 line or the user label means rejected.
+    let mut f = Prompts::new(Flavor::Forti);
+    assert_eq!(f.next("Username: ", None), Username);
+    assert_eq!(
+        f.next(
+            "credential:",
+            Some("Please enter your HTML 2FA code (1 remaining)")
+        ),
+        Otp
+    );
+    assert_eq!(f.next("Code: ", None), Otp);
+    assert_eq!(
+        f.next("Username: ", Some("Invalid credentials; try again.")),
+        Rejected
+    );
+    let mut f = Prompts::new(Flavor::Forti);
+    f.next("Username: ", None);
+    assert_eq!(
+        f.next("Password: ", Some("Invalid credentials; try again.")),
+        Rejected
+    );
+    assert_eq!(f.next("Username: ", None), Rejected);
     assert!(is_gateway_select("GATEWAY: [Only]:Only"));
     assert!(!is_gateway_select("GATEWAY: please"));
 }
@@ -638,18 +670,33 @@ fn classification() {
         ),
         Some(Transport)
     );
-    // A cert failure is never retried, even with transport noise around it.
+    // A pin mismatch is never retried, even with transport noise around it.
     assert_eq!(
         class(
             Login,
             &[
                 "Failed to connect to host x",
-                "Server certificate verify failed: signer not found"
+                "Server certificate verify failed: signer not found",
+                "Certificate from VPN server \"vpn.example.com\" failed verification."
             ],
             false,
             Some(1)
         ),
         Some(Unclassified)
+    );
+    // B21: the CA check line comes on every pinned connect; the pin decides.
+    assert_eq!(
+        class(
+            Tunnel,
+            &[
+                "Server certificate verify failed: unable to get local issuer certificate",
+                "Connected to HTTPS on 127.0.0.1 with ciphersuite TLSv1.3-TLS_AES_256_GCM_SHA384",
+                "Cookie was rejected by server; exiting."
+            ],
+            false,
+            Some(2)
+        ),
+        Some(Transport)
     );
     assert_eq!(
         class(

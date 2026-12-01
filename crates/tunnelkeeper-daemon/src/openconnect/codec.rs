@@ -179,7 +179,11 @@ pub fn login_args(t: &Target, cafile: &Path, usergroup: Option<&str>) -> Vec<OsS
     if t.client_cert {
         cert_args(&mut a);
     }
-    a.push(os(t.url.clone()));
+    // openconnect applies --usergroup only to a URL without path (main.c:2388, B21).
+    a.push(os(match usergroup {
+        Some(_) => https(&t.authority),
+        None => t.url.clone(),
+    }));
     a
 }
 
@@ -410,21 +414,36 @@ pub fn is_gateway_select(text: &str) -> bool {
     text.starts_with("GATEWAY: [") && text.contains("]:")
 }
 
+/// Forti's fixed line before the login form re-shown (HTTP 405,
+/// fortinet.c:329), and that form's fixed user label.
+const FORTI_REJECTED: &str = "Invalid credentials; try again.";
+const FORTI_USER_LABEL: &str = "Username: ";
+
 /// Prompts by order, not label: labels are untrusted and a re-shown form
 /// repeats them (§C.engine T25).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Prompts {
+    flavor: Flavor,
     seen_user: bool,
     gateway_asked: bool,
 }
 
 impl Prompts {
-    pub fn next(&mut self, label: &str) -> PromptAction {
+    pub fn new(flavor: Flavor) -> Self {
+        Self {
+            flavor,
+            seen_user: false,
+            gateway_asked: false,
+        }
+    }
+
+    /// `message`: the last full stderr line before the prompt.
+    pub fn next(&mut self, label: &str, message: Option<&str>) -> PromptAction {
         if !self.seen_user {
             self.seen_user = true;
             return PromptAction::Username;
         }
-        if is_gateway_select(label) {
+        if self.flavor == Flavor::Gp && is_gateway_select(label) {
             if self.gateway_asked {
                 return PromptAction::Unclassified;
             }
@@ -434,7 +453,15 @@ impl Prompts {
         if OTP_LABELS.contains(&label) {
             return PromptAction::Otp;
         }
-        PromptAction::Rejected
+        match self.flavor {
+            Flavor::Gp => PromptAction::Rejected,
+            // Forti says when it re-shows the login form; any other prompt
+            // is an HTML-form 2FA round (HTTP 401, label from Gateway HTML, B22).
+            Flavor::Forti if message == Some(FORTI_REJECTED) || label == FORTI_USER_LABEL => {
+                PromptAction::Rejected
+            }
+            Flavor::Forti => PromptAction::Otp,
+        }
     }
 }
 
@@ -775,8 +802,9 @@ pub enum Phase {
 }
 
 /// Lines that decide a class whatever comes after (most specific first).
-const UNCLASSIFIED: [&str; 5] = [
-    "Server certificate verify failed",
+/// Not `Server certificate verify failed`: with `--servercert` openconnect
+/// prints it on every connect (CA check) before the pin accepts (B21).
+const UNCLASSIFIED: [&str; 4] = [
     "failed verification",
     "HIP check or report failed",
     "Set up tun device failed",
