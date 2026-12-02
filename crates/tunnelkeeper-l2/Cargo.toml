@@ -1,0 +1,15 @@
+[package]
+name = "tunnelkeeper-l2"
+description = "L2 harness (SPEC §C.test, T29): the real Daemon + bundled Engines under launchd on macOS, Gateway fakes as local processes. Needs root; every test is ignored by default (ci/l2/run.sh)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tunnelkeeper-api.workspace = true
+tunnelkeeper-l1 = { path = "../tunnelkeeper-l1" }
+tunnelkeeper-platform.workspace = true
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }

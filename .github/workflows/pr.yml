@@ -98,6 +98,31 @@ jobs:
       - name: l1
         run: ci/l1/run.sh
 
+  # L2 (SPEC §C.test, T29): the real Daemon + bundled Engines under launchd vs local Gateway fakes.
+  l2:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Throwaway runner: lets codesign find the self-signed identity.
+      TK_L2_KEYCHAIN_SEARCH: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: engines
+        run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-l2
+          key: l2-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      - run: brew install uv
+      - name: prepare
+        run: ci/l2/run.sh prepare
+      - name: sign
+        run: target/l2-kit/run.sh sign
+      - name: l2
+        run: sudo target/l2-kit/run.sh test
+
   # T2 spike: does hosted macos-26 give root utun + PF_ROUTE + SCDynamicStore?
   # Pass -> L2 runs here. Fail -> L2 for macOS 26 moves to a local Tart VM (§C.test).
   l2_probe:
