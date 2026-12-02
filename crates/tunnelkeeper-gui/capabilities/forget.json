@@ -1,0 +1,12 @@
+{
+  "identifier": "forget",
+  "description": "Confirm windows for Forget saved credentials.",
+  "windows": [
+    "forget-*"
+  ],
+  "permissions": [
+    "allow-forget-view",
+    "allow-forget-confirm",
+    "allow-close-window"
+  ]
+}

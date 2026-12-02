@@ -11,6 +11,7 @@
 //! the deprecated Security framework calls the item ACL needs (V10).
 #![deny(unsafe_code)]
 
+mod choice;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -22,6 +23,7 @@ mod vault;
 #[cfg(any(test, feature = "fake"))]
 mod mem;
 
+pub use choice::{ENV, store};
 pub use store::{FIELDS, Saved, Store, StoreError, is_reusable, service};
 pub use vault::{Fill, Vault};
 

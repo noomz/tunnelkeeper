@@ -18,6 +18,8 @@ mod macos;
 pub use macos::{MacOs, open_utun};
 
 #[cfg(target_os = "macos")]
+pub mod macos_notify;
+#[cfg(target_os = "macos")]
 pub mod macos_service;
 
 #[cfg(target_os = "macos")]
@@ -25,6 +27,9 @@ pub mod codesign;
 
 #[cfg(unix)]
 pub mod child;
+
+#[cfg(target_os = "linux")]
+pub mod linux_notify;
 
 #[cfg(target_os = "linux")]
 mod linux;

@@ -1,12 +1,25 @@
 //! Tray/menubar GUI Client.
 #![forbid(unsafe_code)]
 
+mod agent;
+mod autostart;
 mod deeplink;
+mod form;
+mod model;
 mod probe;
+mod tray;
+mod windows;
 
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::{Manager, RunEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tokio::sync::mpsc;
+use tunnelkeeper_api::client::SOCKET_PATH;
+
+/// Overrides the Daemon socket path, as in the CLI. For tests and development.
+const SOCKET_ENV: &str = "TUNNELKEEPER_SOCKET";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,21 +47,41 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            let quit = MenuItem::with_id(app, "quit", "Quit Tunnelkeeper", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&quit])?;
-            let mut tray = TrayIconBuilder::new()
-                .menu(&menu)
-                .on_menu_event(|app, event| {
-                    if event.id.as_ref() == "quit" {
-                        app.exit(0);
-                    }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
+            let (tx, rx) = mpsc::unbounded_channel();
+            app.manage(windows::Windows::new(tx.clone()));
+            if let Ok(dir) = app.path().app_data_dir()
+                && let Err(e) = autostart::first_run(&dir)
+            {
+                eprintln!("start at login: {e}");
             }
-            tray.build(app)?;
+            tray::build(app.handle(), tx.clone())?;
+            let socket = std::env::var_os(SOCKET_ENV)
+                .map_or_else(|| PathBuf::from(SOCKET_PATH), PathBuf::from);
+            let ui = tray::TauriUi(app.handle().clone());
+            let agent = agent::Agent::new(socket, ui, Arc::new(tunnelkeeper_keychain::store), tx);
+            tauri::async_runtime::spawn(agent.run(rx));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("tauri runtime failed");
+        .invoke_handler(tauri::generate_handler![
+            windows::prompt_view,
+            windows::prompt_submit,
+            windows::forget_view,
+            windows::forget_confirm,
+            windows::close_window,
+        ])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                windows::closed(window.app_handle(), window.label());
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("tauri runtime failed")
+        .run(|app, event| match event {
+            RunEvent::Ready => tray::init_notifications(app),
+            // A menubar app outlives its last window; only Quit ends it.
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } => api.prevent_exit(),
+            _ => {}
+        });
 }

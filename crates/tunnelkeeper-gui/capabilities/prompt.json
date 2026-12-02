@@ -1,0 +1,12 @@
+{
+  "identifier": "prompt",
+  "description": "Prompt windows answer their own prompt.",
+  "windows": [
+    "prompt-*"
+  ],
+  "permissions": [
+    "allow-prompt-view",
+    "allow-prompt-submit",
+    "allow-close-window"
+  ]
+}
