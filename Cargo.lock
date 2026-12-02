@@ -2909,6 +2909,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -4903,6 +4905,7 @@ dependencies = [
 name = "tunnelkeeper-api"
 version = "0.1.0"
 dependencies = [
+ "nix 0.30.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4935,12 +4938,19 @@ dependencies = [
 name = "tunnelkeeper-gui"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
  "tauri-plugin-single-instance",
+ "tempfile",
+ "tokio",
+ "tunnelkeeper-api",
+ "tunnelkeeper-import",
+ "tunnelkeeper-keychain",
  "tunnelkeeper-platform",
+ "zeroize",
 ]
 
 [[package]]
@@ -4965,6 +4975,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-security",
  "secret-service",
+ "serde_json",
  "tokio",
  "tunnelkeeper-api",
  "tunnelkeeper-keychain",
@@ -4995,6 +5006,7 @@ dependencies = [
 name = "tunnelkeeper-platform"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "futures-util",
  "ipnet",
  "libc",
@@ -5004,6 +5016,7 @@ dependencies = [
  "objc2-security",
  "objc2-service-management",
  "objc2-system-configuration",
+ "objc2-user-notifications",
  "rtnetlink",
  "serde",
  "serde_json",

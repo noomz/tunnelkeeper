@@ -1,0 +1,421 @@
+//! L0: the GUI task against a scripted fake Daemon on a Unix socket.
+
+use std::sync::Mutex;
+
+use tempfile::TempDir;
+use tokio::io::BufReader;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{UnixListener, UnixStream};
+use tunnelkeeper_api::codec::{CLIENT_FRAME_MAX, DAEMON_FRAME_MAX, read_msg, write_msg};
+use tunnelkeeper_api::error::ApiError;
+use tunnelkeeper_api::wire::{
+    ClientMsg, DaemonMsg, EventFrame, PromptOutcome, Reply, Request, Snapshot,
+};
+use tunnelkeeper_keychain::MemStore;
+
+use super::*;
+use crate::model::fixture::{field, profile, prompt, snapshot, tunnel};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ev {
+    Note(Note),
+    Show(PromptId),
+    Close(PromptId),
+}
+
+#[derive(Clone)]
+struct FakeUi {
+    ev: mpsc::UnboundedSender<Ev>,
+    link: Arc<Mutex<Option<Link>>>,
+}
+
+impl Ui for FakeUi {
+    fn render(&self, link: &Link, _: Option<&Mirror>) {
+        *self.link.lock().unwrap() = Some(link.clone());
+    }
+    fn notify(&self, n: Note) {
+        let _ = self.ev.send(Ev::Note(n));
+    }
+    fn show_prompt(&self, id: &PromptId) {
+        let _ = self.ev.send(Ev::Show(id.clone()));
+    }
+    fn close_prompt(&self, id: &PromptId) {
+        let _ = self.ev.send(Ev::Close(id.clone()));
+    }
+}
+
+struct Peer {
+    r: BufReader<OwnedReadHalf>,
+    w: OwnedWriteHalf,
+    partial: Vec<u8>,
+    seq: u64,
+}
+
+impl Peer {
+    async fn accept(l: &UnixListener, snap: Snapshot) -> Self {
+        let (s, _): (UnixStream, _) = tokio::time::timeout(WAIT, l.accept())
+            .await
+            .expect("no Client")
+            .unwrap();
+        let (r, w) = s.into_split();
+        let mut p = Self {
+            r: BufReader::new(r),
+            w,
+            partial: Vec::new(),
+            seq: 0,
+        };
+        assert!(matches!(p.recv().await, ClientMsg::Hello(h) if h.caps.is_empty()));
+        p.send(DaemonMsg::Snapshot(snap)).await;
+        p
+    }
+
+    async fn send(&mut self, m: DaemonMsg) {
+        write_msg(&mut self.w, &m, DAEMON_FRAME_MAX).await.unwrap();
+    }
+
+    async fn event(&mut self, event: Event) {
+        self.seq += 1;
+        self.send(DaemonMsg::Event(EventFrame {
+            seq: self.seq,
+            event,
+        }))
+        .await;
+    }
+
+    async fn recv(&mut self) -> ClientMsg {
+        tokio::time::timeout(
+            WAIT,
+            read_msg(&mut self.r, CLIENT_FRAME_MAX, &mut self.partial),
+        )
+        .await
+        .expect("nothing from the GUI")
+        .unwrap()
+        .expect("GUI closed the socket")
+    }
+
+    async fn request(&mut self) -> Request {
+        match self.recv().await {
+            ClientMsg::Request(r) => r,
+            m => panic!("expected a request, got {m:?}"),
+        }
+    }
+
+    /// Nothing arrives from the GUI for a while.
+    async fn quiet(&mut self) {
+        let r = read_msg::<ClientMsg, _>(&mut self.r, CLIENT_FRAME_MAX, &mut self.partial);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), r)
+                .await
+                .is_err(),
+            "unexpected request"
+        );
+    }
+
+    /// Takes an `answer`, accepts it.
+    async fn accept_answer(&mut self) -> AnswerValues {
+        let r = self.request().await;
+        let Command::Answer { values, .. } = r.command else {
+            panic!("not an answer: {r:?}")
+        };
+        self.send(DaemonMsg::Reply(Reply::ok(r.id))).await;
+        values
+    }
+}
+
+struct Rig {
+    _dir: TempDir,
+    listener: UnixListener,
+    tx: mpsc::UnboundedSender<Cmd>,
+    ev: mpsc::UnboundedReceiver<Ev>,
+    link: Arc<Mutex<Option<Link>>>,
+    store: MemStore,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tk.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (ev_tx, ev) = mpsc::unbounded_channel();
+        let link = Arc::new(Mutex::new(None));
+        let store = MemStore::default();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let s = store.clone();
+        let stores: Stores = Arc::new(move || Some(Box::new(s.clone()) as Box<dyn Store>));
+        let ui = FakeUi {
+            ev: ev_tx,
+            link: link.clone(),
+        };
+        tokio::spawn(Agent::new(path, ui, stores, tx.clone()).run(rx));
+        Self {
+            _dir: dir,
+            listener,
+            tx,
+            ev,
+            link,
+            store,
+        }
+    }
+
+    async fn ev(&mut self) -> Ev {
+        tokio::time::timeout(WAIT, self.ev.recv())
+            .await
+            .expect("no UI event")
+            .unwrap()
+    }
+
+    /// Connects as the user and lets the Daemon raise an own prompt 1 for Tunnel 1.
+    async fn own_prompt(
+        &mut self,
+        peer: &mut Peer,
+        fields: Vec<tunnelkeeper_api::wire::PromptField>,
+    ) -> PromptId {
+        self.tx.send(Cmd::Connect("corp".into())).unwrap();
+        let r = peer.request().await;
+        assert_eq!(
+            r.command,
+            Command::Connect {
+                profile: "corp".into()
+            }
+        );
+        peer.send(DaemonMsg::Reply(Reply {
+            tunnel: Some(TunnelId::new(1, 1)),
+            ..Reply::ok(r.id)
+        }))
+        .await;
+        peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+            .await;
+        let p = prompt(1, 1, Some(7), fields);
+        let id = p.id.clone();
+        peer.event(Event::Prompt(p)).await;
+        id
+    }
+
+    async fn view(&self, id: &PromptId) -> Option<View> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::View(id.clone(), tx)).unwrap();
+        tokio::time::timeout(WAIT, rx)
+            .await
+            .expect("no view")
+            .ok()
+            .flatten()
+    }
+
+    fn submit(
+        &self,
+        id: &PromptId,
+        values: &[(&str, &str)],
+        save: bool,
+    ) -> oneshot::Receiver<Vec<String>> {
+        let mut s = Submitted::default();
+        s.values = values
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        s.save = save;
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Submit(id.clone(), s, tx)).unwrap();
+        rx
+    }
+
+    /// Waits until the vault has written something, or `ms` passed.
+    async fn items_after(&self, ms: u64) -> usize {
+        for _ in 0..ms / 10 {
+            if !self.store.items().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.store.items().len()
+    }
+}
+
+fn snap() -> Snapshot {
+    snapshot(vec![], vec![], vec![profile("corp", true)])
+}
+
+fn password() -> Vec<tunnelkeeper_api::wire::PromptField> {
+    vec![field("password", true, false)]
+}
+
+#[tokio::test]
+async fn typed_values_are_saved_at_up_only() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    assert!(rig.view(&id).await.unwrap().offer_save);
+    let done = rig.submit(&id, &[("password", "pw")], true);
+    assert_eq!(d.accept_answer().await.0["password"], "pw");
+    assert_eq!(done.await.unwrap(), Vec::<String>::new());
+    assert_eq!(rig.ev().await, Ev::Close(id.clone()));
+    assert_eq!(rig.items_after(200).await, 0, "not before up");
+    d.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Up)))
+        .await;
+    assert_eq!(rig.ev().await, Ev::Note(Note::Up("corp".into())));
+    assert_eq!(rig.items_after(5000).await, 1);
+}
+
+#[tokio::test]
+async fn save_off_writes_nothing() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    let done = rig.submit(&id, &[("password", "pw")], false);
+    d.accept_answer().await;
+    done.await.unwrap();
+    d.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Up)))
+        .await;
+    assert_eq!(rig.items_after(300).await, 0);
+}
+
+#[tokio::test]
+async fn saved_values_answer_own_prompt_silently() {
+    let mut rig = Rig::new();
+    rig.store.put("corp", "password", "saved").unwrap();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    assert_eq!(d.accept_answer().await.0["password"], "saved");
+    assert_eq!(rig.ev().await, Ev::Close(id));
+}
+
+#[tokio::test]
+async fn saved_values_never_answer_another_clients_prompt() {
+    let mut rig = Rig::new();
+    rig.store.put("corp", "password", "saved").unwrap();
+    let other = prompt(1, 1, Some(99), password());
+    let id = other.id.clone();
+    let t = tunnel(1, "corp", TunnelState::NeedsInput);
+    let mut d = Peer::accept(&rig.listener, snapshot(vec![t], vec![other], vec![])).await;
+    let note = Note::Prompt("corp".into(), tunnelkeeper_api::wire::PromptKind::Password);
+    assert_eq!(rig.ev().await, Ev::Note(note));
+    d.quiet().await;
+    // Opened from the menu: filled, but only a submit sends it.
+    rig.tx.send(Cmd::OpenPrompt(id.clone())).unwrap();
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    assert_eq!(rig.view(&id).await.unwrap().saved, ["password"]);
+    d.quiet().await;
+    let done = rig.submit(&id, &[], false);
+    assert_eq!(d.accept_answer().await.0["password"], "saved");
+    assert!(done.await.unwrap().is_empty());
+}
+
+/// A mid-life prompt of another Client's Tunnel takes focus, but is not answered silently.
+#[tokio::test]
+async fn midlife_prompt_of_another_client_waits_for_submit() {
+    let mut rig = Rig::new();
+    rig.store.put("corp", "password", "saved").unwrap();
+    let up = tunnel(1, "corp", TunnelState::Up);
+    let mut d = Peer::accept(&rig.listener, snapshot(vec![up], vec![], vec![])).await;
+    let p = prompt(1, 1, Some(99), password());
+    let id = p.id.clone();
+    d.event(Event::Prompt(p)).await;
+    assert_eq!(rig.ev().await, Ev::Show(id));
+    d.quiet().await;
+}
+
+#[tokio::test]
+async fn refused_silent_answer_asks_everything() {
+    let mut rig = Rig::new();
+    rig.store.put("corp", "password", "saved").unwrap();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    let r = d.request().await;
+    let mut e = ApiError::new(ErrorCode::AnswerInvalid);
+    e.errors = vec!["password: bad".into()];
+    d.send(DaemonMsg::Reply(Reply::err(Some(r.id), e))).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    let v = rig.view(&id).await.unwrap();
+    assert_eq!(v.fields.len(), 1);
+    assert_eq!(v.errors, ["password: bad"]);
+    d.quiet().await;
+}
+
+#[tokio::test]
+async fn forget_during_connect_stops_the_save() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    let done = rig.submit(&id, &[("password", "pw")], true);
+    d.accept_answer().await;
+    done.await.unwrap();
+    let (tx, rx) = oneshot::channel();
+    rig.tx.send(Cmd::Forget("corp".into(), tx)).unwrap();
+    assert_eq!(rx.await.unwrap(), Ok(0));
+    d.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Up)))
+        .await;
+    assert_eq!(rig.items_after(300).await, 0);
+}
+
+#[tokio::test]
+async fn prompt_answered_elsewhere_closes_and_saves_nothing() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    d.event(Event::PromptClosed {
+        id: id.clone(),
+        outcome: PromptOutcome::Answered,
+        by: Some(99),
+    })
+    .await;
+    assert_eq!(rig.ev().await, Ev::Close(id.clone()));
+    assert_eq!(rig.view(&id).await, None);
+    d.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Up)))
+        .await;
+    assert_eq!(rig.items_after(300).await, 0);
+}
+
+#[tokio::test]
+async fn refused_connect_is_notified() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    let r = d.request().await;
+    d.send(DaemonMsg::Reply(Reply::err(
+        Some(r.id),
+        ApiError::new(ErrorCode::FullTunnelActive),
+    )))
+    .await;
+    assert!(matches!(rig.ev().await, Ev::Note(Note::Refused(p, _)) if p == "corp"));
+}
+
+#[tokio::test]
+async fn link_follows_the_socket_and_prompts_survive_a_resync() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut d, password()).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    assert_eq!(*rig.link.lock().unwrap(), Some(Link::Up));
+    drop(d);
+    let t = tunnel(1, "corp", TunnelState::NeedsInput);
+    let p = prompt(1, 1, Some(7), password());
+    let _d = Peer::accept(&rig.listener, snapshot(vec![t], vec![p], vec![])).await;
+    assert!(rig.view(&id).await.is_some(), "same prompt, same window");
+    assert!(rig.ev.try_recv().is_err(), "nothing raised twice");
+}
+
+#[tokio::test]
+async fn unreachable_daemon_shows_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ev, _ev) = mpsc::unbounded_channel();
+    let link = Arc::new(Mutex::new(None));
+    let (tx, rx) = mpsc::unbounded_channel();
+    let ui = FakeUi {
+        ev,
+        link: link.clone(),
+    };
+    let stores: Stores = Arc::new(|| None);
+    tokio::spawn(Agent::new(dir.path().join("none.sock"), ui, stores, tx.clone()).run(rx));
+    for _ in 0..500 {
+        if matches!(*link.lock().unwrap(), Some(Link::Down(Some(_)))) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("link never went down: {:?}", link.lock().unwrap());
+}

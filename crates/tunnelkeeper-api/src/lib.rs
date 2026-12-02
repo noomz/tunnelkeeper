@@ -10,6 +10,7 @@ pub mod client;
 pub mod codec;
 pub mod error;
 pub mod mirror;
+pub mod reach;
 pub mod wire;
 
 pub use client::{Client, ClientError, Update};

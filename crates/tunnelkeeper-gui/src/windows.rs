@@ -1,0 +1,227 @@
+//! Prompt and "forget" windows: small local pages that reach the app only through the commands
+//! below, which the app ACL grants to `prompt-*` and `forget-*` windows alone (§C.gui, V32).
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tokio::sync::{mpsc, oneshot};
+use tunnelkeeper_api::wire::PromptId;
+
+use crate::agent::Cmd;
+use crate::form::{Submitted, View};
+
+pub struct Windows {
+    tx: mpsc::UnboundedSender<Cmd>,
+    /// Window label → what it is about.
+    prompts: Mutex<BTreeMap<String, PromptId>>,
+    forgets: Mutex<BTreeMap<String, String>>,
+}
+
+impl Windows {
+    pub fn new(tx: mpsc::UnboundedSender<Cmd>) -> Self {
+        Self {
+            tx,
+            prompts: Mutex::default(),
+            forgets: Mutex::default(),
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn label(kind: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{kind}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn open(app: &AppHandle, label: String, page: &'static str) {
+    let app2 = app.clone();
+    let r = app.run_on_main_thread(move || {
+        let built = WebviewWindowBuilder::new(&app2, &label, WebviewUrl::App(page.into()))
+            .title("Tunnelkeeper")
+            .inner_size(420.0, 360.0)
+            .center()
+            .focused(true)
+            .always_on_top(true)
+            .incognito(true)
+            // Local pages only, whatever happens inside one.
+            .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"))
+            .build();
+        match built {
+            Ok(w) => {
+                let _ = w.set_focus();
+            }
+            Err(e) => eprintln!("window {label}: {e}"),
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("window: {e}");
+    }
+}
+
+pub fn open_prompt(app: &AppHandle, id: &PromptId) {
+    let st = app.state::<Windows>();
+    let mut map = lock(&st.prompts);
+    let existing = map.iter().find(|(_, p)| *p == id).map(|(l, _)| l.clone());
+    if let Some(w) = existing.as_ref().and_then(|l| app.get_webview_window(l)) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if let Some(l) = existing {
+        map.remove(&l);
+    }
+    let l = label("prompt");
+    map.insert(l.clone(), id.clone());
+    drop(map);
+    open(app, l, "prompt.html");
+}
+
+pub fn close_prompt(app: &AppHandle, id: &PromptId) {
+    let st = app.state::<Windows>();
+    let labels: Vec<String> = {
+        let mut map = lock(&st.prompts);
+        let l: Vec<String> = map
+            .iter()
+            .filter(|(_, p)| *p == id)
+            .map(|(l, _)| l.clone())
+            .collect();
+        for x in &l {
+            map.remove(x);
+        }
+        l
+    };
+    for l in labels {
+        if let Some(w) = app.get_webview_window(&l) {
+            let _ = w.destroy();
+        }
+    }
+}
+
+pub fn open_forget(app: &AppHandle, profile: &str) {
+    let l = label("forget");
+    lock(&app.state::<Windows>().forgets).insert(l.clone(), profile.to_owned());
+    open(app, l, "forget.html");
+}
+
+/// A closed window's entry is of no more use.
+pub fn closed(app: &AppHandle, label: &str) {
+    let st = app.state::<Windows>();
+    lock(&st.prompts).remove(label);
+    lock(&st.forgets).remove(label);
+}
+
+fn prompt_of(w: &WebviewWindow, st: &Windows) -> Option<PromptId> {
+    lock(&st.prompts).get(w.label()).cloned()
+}
+
+#[tauri::command]
+pub async fn prompt_view(
+    window: WebviewWindow,
+    st: State<'_, Windows>,
+) -> Result<Option<View>, ()> {
+    let Some(id) = prompt_of(&window, &st) else {
+        return Ok(None);
+    };
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::View(id, tx));
+    Ok(rx.await.ok().flatten())
+}
+
+#[tauri::command]
+pub async fn prompt_submit(
+    window: WebviewWindow,
+    st: State<'_, Windows>,
+    answer: Submitted,
+) -> Result<Vec<String>, ()> {
+    let Some(id) = prompt_of(&window, &st) else {
+        return Ok(vec!["This prompt is closed.".into()]);
+    };
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::Submit(id, answer, tx));
+    Ok(rx.await.unwrap_or_else(|_| vec!["Not sent.".into()]))
+}
+
+#[tauri::command]
+pub fn forget_view(window: WebviewWindow, st: State<'_, Windows>) -> Option<String> {
+    lock(&st.forgets).get(window.label()).cloned()
+}
+
+#[tauri::command]
+pub async fn forget_confirm(
+    window: WebviewWindow,
+    st: State<'_, Windows>,
+) -> Result<Result<usize, String>, ()> {
+    let Some(profile) = lock(&st.forgets).get(window.label()).cloned() else {
+        return Ok(Err("This window is closed.".into()));
+    };
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::Forget(profile, tx));
+    Ok(rx.await.unwrap_or_else(|_| Err("Not done.".into())))
+}
+
+#[tauri::command]
+pub fn close_window(window: WebviewWindow) {
+    let _ = window.destroy();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    /// Only the two window kinds get commands, and only their own; no core or plugin permission.
+    #[test]
+    fn commands_are_granted_to_prompt_and_forget_windows_only() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut got = BTreeMap::new();
+        for f in std::fs::read_dir(dir).unwrap() {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(f.unwrap().path()).unwrap()).unwrap();
+            assert!(v.get("remote").is_none() && v.get("webviews").is_none());
+            got.insert(v["windows"].to_string(), v["permissions"].to_string());
+        }
+        let want = BTreeMap::from([
+            (
+                r#"["prompt-*"]"#.to_owned(),
+                r#"["allow-prompt-view","allow-prompt-submit","allow-close-window"]"#.to_owned(),
+            ),
+            (
+                r#"["forget-*"]"#.to_owned(),
+                r#"["allow-forget-view","allow-forget-confirm","allow-close-window"]"#.to_owned(),
+            ),
+        ]);
+        assert_eq!(got, want);
+    }
+
+    /// Prompt text comes from Gateways: pages never parse it as HTML, and the CSP allows no inline
+    /// script.
+    #[test]
+    fn pages_render_text_only() {
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        for f in std::fs::read_dir(ui).unwrap() {
+            let t = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            let bad = [
+                "innerHTML",
+                "outerHTML",
+                "insertAdjacentHTML",
+                "document.write",
+                "eval(",
+                "onclick=",
+            ];
+            for b in bad {
+                assert!(!t.contains(b), "{b}");
+            }
+        }
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        assert!(
+            csp.starts_with("default-src 'self'") && !csp.contains("unsafe"),
+            "{csp}"
+        );
+    }
+}

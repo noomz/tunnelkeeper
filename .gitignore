@@ -3,3 +3,4 @@
 /engines/.cache/
 /engines/.work/
 /crates/tunnelkeeper-gui/gen/
+/crates/tunnelkeeper-gui/permissions/
