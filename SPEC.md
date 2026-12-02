@@ -245,6 +245,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T40 | . | Docs: README (non-affiliation, unverified labels: GP tunnel, Forti SSL tunnel, FortiGate IKEv2), AppIndicator on Debian GNOME, keychain item removal, `routes` hint for FortiGate IPsec, dev signing identity | I.cli |
 | T41 | . | Daemon SIGTERM teardown: disconnect every Tunnel, stop Engines, revert journal, exit; then CLI `uninstall` = unregister only | V1,V23,V38,I.os |
 | T42 | . | Launcher: refused signal/kill (EPERM etc.) = error: logged loud, Engine kept as running (no exit report while it lives), stop retried; L0 test with a child the Daemon may not signal (B26) | V34,V38,I.engine |
+| T43 | . | L0 red on hosted runners (pre-T28): `child::tests::swapped_numbers_do_not_clobber` redirects a 2-digit fd in `/bin/sh` → dash (ubuntu-24.04) "Bad fd number" → run it with bash or a 1-digit fd; `launcher::tests::self_signed_engine_verifies_and_runs` needs a code-signing identity → macos-26 "no identity found" → CI creates a throwaway self-signed identity in a temp keychain, test never skips | V12,I.ci |
 
 ## §B — bugs
 
