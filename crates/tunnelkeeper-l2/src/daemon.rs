@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tunnelkeeper_api::client::Client;
 use tunnelkeeper_l1::cmd::{eventually, output, quiet, run};
@@ -27,7 +27,18 @@ pub const OWNED: [&str; 4] = [
     "/Library/Logs/tunnelkeeper",
 ];
 
-pub struct Daemon(());
+/// Where an Engine's temp file would go: files newer than the Daemon's start
+/// are scanned too (V5 names Engine temp files). System users' temp dirs
+/// (root, nobody) live under /private/var/folders/zz.
+const TEMP: [&str; 3] = [
+    "/private/tmp",
+    "/private/var/tmp",
+    "/private/var/folders/zz",
+];
+
+pub struct Daemon {
+    since: SystemTime,
+}
 
 fn env_dir(name: &str) -> PathBuf {
     let v = std::env::var_os(name)
@@ -50,6 +61,7 @@ fn target() -> String {
 
 impl Daemon {
     pub fn start() -> Self {
+        let since = SystemTime::now();
         for p in OWNED {
             assert!(
                 !Path::new(p).exists(),
@@ -82,7 +94,7 @@ impl Daemon {
         )
         .unwrap();
         run("chmod", &["644", PLIST]);
-        let d = Self(());
+        let d = Self { since };
         run("launchctl", &["bootstrap", "system", PLIST]);
         d.wait_up();
         d
@@ -150,12 +162,23 @@ impl Daemon {
         self.wait_up();
     }
 
-    /// V5: every file under [`OWNED`] holding one of `needles`.
+    /// V5: every file under [`OWNED`] holding one of `needles`, and every
+    /// file in [`TEMP`] written since the Daemon started.
     pub fn secrets_on_disk(&self, needles: &[&str]) -> Vec<(PathBuf, String)> {
-        OWNED
+        let mut hits: Vec<_> = OWNED
             .iter()
             .flat_map(|d| scan::find(Path::new(d), needles))
-            .collect()
+            .collect();
+        hits.extend(
+            TEMP.iter()
+                .flat_map(|d| scan::find(Path::new(d), needles))
+                .filter(|(p, _)| {
+                    fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t >= self.since)
+                }),
+        );
+        hits
     }
 
     pub fn files_scanned(&self) -> usize {

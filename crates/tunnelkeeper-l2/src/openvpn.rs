@@ -31,7 +31,7 @@ fi
 
 impl Openvpn {
     pub fn start(user: &str, pass: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("tk-l2-ovpn-{}", std::process::id()));
+        let dir = PathBuf::from(format!("/Library/tk-l2/ovpn-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let p = |f: &str| dir.join(f).to_str().unwrap().to_owned();

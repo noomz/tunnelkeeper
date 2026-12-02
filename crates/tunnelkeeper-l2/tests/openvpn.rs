@@ -90,7 +90,8 @@ async fn openvpn_split_up() {
 }
 
 /// V5: no file the Daemon or its Engines wrote holds the password: runtime,
-/// state, profiles, Engine copy dirs, launchd log. While up and after.
+/// state, profiles, Engine copy dirs, launchd log, temp dirs. While up and
+/// after.
 #[tokio::test]
 #[ignore = "L2: root"]
 async fn no_secrets_on_disk() {
@@ -98,10 +99,15 @@ async fn no_secrets_on_disk() {
     let mut d = driver(&lab).await;
     let (id, _) = up(&lab, &mut d, "").await;
     // Positive control: the scanner finds the value where it is.
-    let control = Path::new("/var/run/tunnelkeeper/l2-control");
-    std::fs::write(control, format!("x{PASS}x")).unwrap();
-    assert_eq!(lab.daemon.secrets_on_disk(&[PASS]).len(), 1);
-    std::fs::remove_file(control).unwrap();
+    for control in [
+        "/var/run/tunnelkeeper/l2-control",
+        "/private/tmp/tk-l2-control",
+    ] {
+        std::fs::write(control, format!("x{PASS}x")).unwrap();
+        let hits = lab.daemon.secrets_on_disk(&[PASS]);
+        std::fs::remove_file(control).unwrap();
+        assert_eq!(hits.len(), 1, "{control}: {hits:?}");
+    }
     assert!(lab.daemon.files_scanned() >= 3, "scan saw too little");
     assert_eq!(lab.daemon.secrets_on_disk(&[PASS]), vec![], "while up");
     d.disconnect(&id).await;
