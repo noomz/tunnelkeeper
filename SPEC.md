@@ -156,7 +156,7 @@ Open-source VPN Agent for macOS + Linux. One privileged Daemon owns every Tunnel
 
 ## §V — invariants
 
-Each invariant names its test (automated) or checklist item (manual). V30 enforces the mapping.
+Each invariant names its test (automated) or checklist item (manual). V30 enforces the mapping. After `test:`: backticked name = test fn (with test attribute) or CI workflow step; "quoted" = checklist item (heading or `- [ ]` line in `docs/**/*.md`); parentheses = levels (every listed L0–L2 must exist for that name) + description. `pending Tn` = not written yet: allowed only while §T row Tn is not `x` and cites the V id; stale once it exists → remove (T30, user 2026-12-02).
 
 - V1: After Daemon start, nothing it applied in an earlier run (route, DNS entry, interface, IPv6 blackhole, Gateway host pin) remains; Tunnels = 0. test: `journal_cleanup_after_kill9` (L1/L2: kill -9 mid-Tunnel, restart, routes + DNS clean).
 - V2: Only Daemon applies routes, DNS, VIP. Engines run with route/DNS side effects off (openvpn `-noexec` + `--dns-updown disable`, charon `install_routes = no` + no DNS/route plugins, openconnect `--script` = `engine-hook` that only forwards). test: `engines_apply_nothing` (L1: Engine up with Daemon apply stubbed → no route/DNS change).
@@ -185,17 +185,17 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V25: Prompt: first valid answer wins atomically; later answers → `prompt_closed`; answer bound to prompt id. test: `prompt_first_answer_wins` (L0).
 - V26: Ids from an earlier epoch refused; events `seq` strictly rising within epoch; snapshot + subscribe atomic. test: `epoch_seq_rules` (L0).
 - V27: `caps` never change what a Client may do; authorization = socket group + peer uid only. test: `caps_grant_nothing` (L0).
-- V28: Daemon health on macOS judged by socket connect, never `SMAppService.status`. test: GUI checklist item "approval + moved bundle" (L4) + view-model test `health_by_socket` (L0).
-- V29: Frozen identifiers (§C.pkg) unchanged. test: `identifier_freeze_check` (CI compares bundle/plist/codesign ids to list).
+- V28: Daemon health on macOS judged by socket connect, never `SMAppService.status`. test: GUI checklist item "approval + moved bundle" (L4; pending T39) + view-model test `health_by_socket` (L0; pending T33).
+- V29: Frozen identifiers (§C.pkg) unchanged. test: `identifier_freeze_check` (CI compares bundle/plist/codesign ids to list; pending T34).
 - V30: Every §V id maps to a named test or checklist item. test: `invariant_xref` (CI fails on unmapped id).
 - V31: Daemon never stores one-time answers for replay; mid-life prompt unanswered by deadline → `failed auth_needed`, no retry. test: `unanswered_prompt_fails` (L0).
-- V32: SAML built-in window: non-persistent data store, no JS bridge, https-only except final Gateway redirect; Client checks scheme/origin/redirects; Daemon receives cookie only. test: GUI checklist "SAML window" (L4) + `saml_url_checks` (L0).
+- V32: SAML built-in window: non-persistent data store, no JS bridge, https-only except final Gateway redirect; Client checks scheme/origin/redirects; Daemon receives cookie only. test: GUI checklist "SAML window" (L4; pending T39) + `saml_url_checks` (L0; pending T32).
 - V33: Keychain items written only after Gateway accepts; rejected saved item marked stale, not deleted; `one_time` never saved. test: `keychain_save_rules` (L0 with fake store).
 - V34: Engine crash → its Tunnel(s) `failed engine_crashed` and routes/DNS reverted at once; charon crash → one `engine` event listing all its Tunnels. test: `engine_crash_cleanup` (L0 + L1).
 - V35: Daemon never touches user-session secret stores (keychain, libsecret). test: `daemon_crate_graph` (CI: `cargo tree -p tunnelkeeper-daemon` contains no `tunnelkeeper-keychain`, no keychain/libsecret crate).
 - V36: Profile `server_cert_sha256` set → Engine accepts only a Gateway whose SPKI SHA-256 equals it: no CA fallback, no prefix match, no trust-on-first-use. test: `servercert_pin_spki` (L0 argv + L1 openconnect fake server: other key refused, same key with new cert accepted).
 - V37: Answer bound for an Engine control line (openvpn mgmt, openconnect stdin) holding CR, LF or NUL → refused, never written; Tunnel fails. test: `answer_line_injection` (L0; openvpn side `quoting`).
-- V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform) + L1 kill -TERM.
+- V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform + L1 kill -TERM; pending T41).
 
 ## §T — tasks
 
@@ -232,7 +232,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T27 | x | `tunnelkeeper-keychain` (Clients only): macOS SecAccess ACL trusting CLI + GUI; libsecret; save-after-accept, stale marking, silent answer; CLI `forget <profile>` (moved from T26); CLI save question + `--save`/`--no-save`; `profile import` → connect in same run saving offers; pkcs12 → PEM | V10,V33,V35,I.keychain,I.cli,I.import |
 | T28 | x | L1 harness: Linux netns per test + fakes (OpenVPN containers, libreswan IKEv1, strongSwan IKEv2, openconnect fake servers); nightly arm + Debian 13 + Arch KVM; every L1 test §V names except V38 (T41) incl. B18 hooks as nobody | V1,V2,V3,V5,V20,V21,V23,V34,V36,I.ci |
 | T29 | x | L2 harness: hosted `macos-26` (native fakes) + local macOS 27 script (Tart VM; host Mac by flag) | V1,V2,V3,V5,V21,V23,V34,V36,I.ci |
-| T30 | . | Invariant xref check: every V id → named test/checklist item | V30 |
+| T30 | x | Invariant xref check: every V id → named test/checklist item | V30 |
 | T31 | . | GUI (Tauri): tray/menubar menu, icon states, notifications, prompt windows, focus rules, Start at login, Forget, view-model L0 tests | V28,I.api |
 | T32 | . | GUI SAML: browser-first flows, locked-down built-in window, WebKit hooks (GP headers, Forti `SVPNCOOKIE`) on macOS + Linux | V32 |
 | T33 | . | GUI macOS lifecycle: `SMAppService` register + approval guide, socket health, `/Applications` move, Install CLI symlink; `tunnelkeeper` group + user membership on macOS (B29; who creates them `?`) | V28,I.os |
