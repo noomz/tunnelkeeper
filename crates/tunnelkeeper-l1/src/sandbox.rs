@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use tunnelkeeper_api::client::Client;
 
-use crate::cmd::{eventually, keep, output, quiet, run};
+use crate::cmd::{eventually, keep, output, poll, quiet, run};
 use crate::net::{Netns, unique};
 use crate::stage;
 
@@ -150,9 +150,9 @@ impl Daemon {
             ],
         );
         let sock = self.dir.join("dbus/system_bus_socket");
-        eventually("private system bus", Duration::from_secs(10), || {
-            sock.exists()
-        });
+        if !poll(Duration::from_secs(10), || sock.exists()) {
+            panic!("private system bus did not start\n{}", self.unit_log("bus"));
+        }
         self.systemd_run(
             "resolved",
             &[
@@ -166,27 +166,43 @@ impl Daemon {
             &["/usr/lib/systemd/systemd-resolved"],
         );
         let addr = self.bus_address();
-        eventually(
-            "resolved on the private bus",
-            Duration::from_secs(10),
-            || {
-                output(
-                    "busctl",
-                    &[
-                        &format!("--address={addr}"),
-                        "call",
-                        "org.freedesktop.DBus",
-                        "/org/freedesktop/DBus",
-                        "org.freedesktop.DBus",
-                        "NameHasOwner",
-                        "s",
-                        "org.freedesktop.resolve1",
-                    ],
-                )
-                .stdout
-                .starts_with(b"b true")
-            },
-        );
+        let up = poll(Duration::from_secs(10), || {
+            output(
+                "busctl",
+                &[
+                    &format!("--address={addr}"),
+                    "call",
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "NameHasOwner",
+                    "s",
+                    "org.freedesktop.resolve1",
+                ],
+            )
+            .stdout
+            .starts_with(b"b true")
+        });
+        if !up {
+            panic!(
+                "resolved did not take org.freedesktop.resolve1 on the private bus\n{}\n{}",
+                self.unit_log("resolved"),
+                self.unit_log("bus")
+            );
+        }
+    }
+
+    /// `systemctl status` + the last journal lines of one of this test's
+    /// units, for a failure message.
+    pub fn unit_log(&self, part: &str) -> String {
+        let unit = self.unit(part);
+        let status = output("systemctl", &["status", "--no-pager", "-l", &unit]);
+        let journal = output("journalctl", &["-u", &unit, "-n", "40", "--no-pager"]);
+        format!(
+            "--- {unit} ---\n{}{}",
+            String::from_utf8_lossy(&status.stdout),
+            String::from_utf8_lossy(&journal.stdout)
+        )
     }
 
     fn launch(&self, exe: &Path) {
