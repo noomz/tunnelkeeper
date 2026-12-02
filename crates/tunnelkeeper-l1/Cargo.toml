@@ -1,0 +1,15 @@
+[package]
+name = "tunnelkeeper-l1"
+description = "L1 harness (SPEC §C.test, T28): the real Daemon + bundled Engines in a transient systemd unit per test, one netns each, Gateway fakes in containers. Needs root; every test is ignored by default (ci/l1/run.sh)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tunnelkeeper-api.workspace = true
+tunnelkeeper-platform.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }

@@ -1,0 +1,66 @@
+name: nightly
+
+# L1 (SPEC §C.test, T28) where the PR job does not run: ubuntu-24.04-arm on the runner itself,
+# Debian 13 + Arch in full KVM VMs on x64 (ci/l1/vm.sh). Runner labels pinned, never -latest.
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # nobody must reach the binary (hooks test runs the hook as nobody).
+  CARGO_TARGET_DIR: /tmp/tk-target
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  l1-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: engines
+        run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-l1
+          key: l1-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      - name: l1
+        run: ci/l1/run.sh
+
+  l1-vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian-13, arch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Hosted x64 runners expose KVM to the runner user once this rule is in (changelog 2024-04-02).
+      - name: kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - id: engines
+        run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-l1
+          key: l1-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      - name: prepare
+        run: ci/l1/run.sh prepare
+      - name: l1 in ${{ matrix.distro }}
+        run: ci/l1/vm.sh ${{ matrix.distro }}
