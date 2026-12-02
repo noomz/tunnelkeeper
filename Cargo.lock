@@ -4982,6 +4982,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tunnelkeeper-l2"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tunnelkeeper-api",
+ "tunnelkeeper-l1",
+ "tunnelkeeper-platform",
+]
+
+[[package]]
 name = "tunnelkeeper-platform"
 version = "0.1.0"
 dependencies = [

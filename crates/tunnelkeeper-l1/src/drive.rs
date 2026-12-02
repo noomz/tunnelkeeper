@@ -37,8 +37,13 @@ impl Answers {
 
 impl Driver {
     pub async fn new(daemon: &Daemon) -> Self {
+        Self::with_client(daemon.client().await)
+    }
+
+    /// For a harness with its own Daemon type (L2).
+    pub fn with_client(client: Client) -> Self {
         Self {
-            client: daemon.client().await,
+            client,
             history: Vec::new(),
             answered: Vec::new(),
         }
