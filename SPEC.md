@@ -231,7 +231,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 | T26 | x | CLI Client: connect (own prompts, Ctrl-C detach), disconnect, status, profile cmds incl. visudo-style `edit` and GP `add`, uninstall, group hint | V24,I.cli |
 | T27 | x | `tunnelkeeper-keychain` (Clients only): macOS SecAccess ACL trusting CLI + GUI; libsecret; save-after-accept, stale marking, silent answer; CLI `forget <profile>` (moved from T26); CLI save question + `--save`/`--no-save`; `profile import` → connect in same run saving offers; pkcs12 → PEM | V10,V33,V35,I.keychain,I.cli,I.import |
 | T28 | x | L1 harness: Linux netns per test + fakes (OpenVPN containers, libreswan IKEv1, strongSwan IKEv2, openconnect fake servers); nightly arm + Debian 13 + Arch KVM; every L1 test §V names except V38 (T41) incl. B18 hooks as nobody | V1,V2,V3,V5,V20,V21,V23,V34,V36,I.ci |
-| T29 | ~ | L2 harness: hosted `macos-26` (native fakes) + local macOS 27 script (Tart VM; host Mac by flag) | V1,V2,V3,V5,V21,V23,V34,V36,I.ci |
+| T29 | x | L2 harness: hosted `macos-26` (native fakes) + local macOS 27 script (Tart VM; host Mac by flag) | V1,V2,V3,V5,V21,V23,V34,V36,I.ci |
 | T30 | . | Invariant xref check: every V id → named test/checklist item | V30 |
 | T31 | . | GUI (Tauri): tray/menubar menu, icon states, notifications, prompt windows, focus rules, Start at login, Forget, view-model L0 tests | V28,I.api |
 | T32 | . | GUI SAML: browser-first flows, locked-down built-in window, WebKit hooks (GP headers, Forti `SVPNCOOKIE`) on macOS + Linux | V32 |
