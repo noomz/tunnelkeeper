@@ -78,6 +78,26 @@ jobs:
           cargo build --release --locked -p tunnelkeeper
           ci/binary_link_check.sh target/release/tunnelkeeper
 
+  # L1 (SPEC §C.test, T28): the real Daemon + bundled Engines vs Gateway fakes (containers), one
+  # netns + transient systemd unit per test; plus the root Platform/hook tests (ci/l1/run.sh).
+  l1:
+    runs-on: ubuntu-24.04
+    env:
+      # nobody must reach the binary (hooks test runs the hook as nobody).
+      CARGO_TARGET_DIR: /tmp/tk-target
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: engines
+        run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-l1
+          key: l1-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      - name: l1
+        run: ci/l1/run.sh
+
   # T2 spike: does hosted macos-26 give root utun + PF_ROUTE + SCDynamicStore?
   # Pass -> L2 runs here. Fail -> L2 for macOS 26 moves to a local Tart VM (§C.test).
   l2_probe:
