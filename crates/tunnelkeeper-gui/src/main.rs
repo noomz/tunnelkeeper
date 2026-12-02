@@ -76,8 +76,9 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("tauri runtime failed")
-        .run(|app, event| match event {
-            RunEvent::Ready => tray::init_notifications(app),
+        .run(|_app, event| match event {
+            #[cfg(target_os = "macos")]
+            RunEvent::Ready => tray::ask_notifications(),
             // A menubar app outlives its last window; only Quit ends it.
             RunEvent::ExitRequested {
                 code: None, api, ..
