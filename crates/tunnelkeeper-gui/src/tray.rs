@@ -49,6 +49,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 pub fn build(app: &AppHandle, tx: mpsc::UnboundedSender<Cmd>) -> tauri::Result<()> {
     app.manage(State::default());
+    // Before the task starts: its first attach may already notify.
+    #[cfg(target_os = "linux")]
+    app.manage(tunnelkeeper_platform::linux_notify::Notifier::default());
     refresh_login(app);
     TrayIconBuilder::with_id(TRAY)
         .icon(image(Icon::Idle))
@@ -187,19 +190,14 @@ fn notify(app: &AppHandle, n: &Note) {
     });
 }
 
-/// Asks for the notification permission once AppKit runs (T31 spike); Linux needs none.
-pub fn init_notifications(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app;
-        tunnelkeeper_platform::macos_notify::request_permission(|r| match r {
-            Ok(true) => {}
-            Ok(false) => eprintln!("notifications: not allowed by the user"),
-            Err(e) => eprintln!("notifications: {e}"),
-        });
-    }
-    #[cfg(target_os = "linux")]
-    app.manage(tunnelkeeper_platform::linux_notify::Notifier::default());
+/// Asks for the notification permission; only works once AppKit runs (T31 spike). Linux needs none.
+#[cfg(target_os = "macos")]
+pub fn ask_notifications() {
+    tunnelkeeper_platform::macos_notify::request_permission(|r| match r {
+        Ok(true) => {}
+        Ok(false) => eprintln!("notifications: not allowed by the user"),
+        Err(e) => eprintln!("notifications: {e}"),
+    });
 }
 
 /// The task's view of the app.
