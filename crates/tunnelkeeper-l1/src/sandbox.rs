@@ -161,7 +161,10 @@ impl Daemon {
                 // must not land on the test netns's links with the same index.
                 "TemporaryFileSystem=/run/systemd/netif".into(),
                 "User=systemd-resolve".into(),
-                "AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW".into(),
+                // As the distro's systemd-resolved.service: systemd ≤ 255
+                // (Ubuntu 24.04) drops its other caps at start (CAP_SETPCAP).
+                "AmbientCapabilities=CAP_SETPCAP CAP_NET_BIND_SERVICE CAP_NET_RAW".into(),
+                "CapabilityBoundingSet=CAP_SETPCAP CAP_NET_BIND_SERVICE CAP_NET_RAW".into(),
             ],
             &["/usr/lib/systemd/systemd-resolved"],
         );
