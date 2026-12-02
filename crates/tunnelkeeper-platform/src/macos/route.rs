@@ -126,6 +126,18 @@ pub(crate) fn add(route: &Route) -> Result<()> {
             route.dest
         )));
     }
+    // A Gateway that is the uplink's own router: XNU refuses a route to a host
+    // via itself (EADDRNOTAVAIL), and the connected route already reaches it
+    // (more specific than a Full tunnel's halves): no pin (B28).
+    if let Hop::Router(addr, _) = hop
+        && is_host(route.dest)
+        && route.dest.addr() == addr
+    {
+        return Err(PlatformError::AlreadyExists(format!(
+            "route {} is its own gateway",
+            route.dest
+        )));
+    }
     let parts = halves(route.dest);
     for (i, dest) in parts.iter().enumerate() {
         if let Err(e) = add_one(*dest, hop, route.iface()) {

@@ -275,3 +275,59 @@ async fn macos_platform_apply_revert() {
         .expect("address on vanished utun: Ok");
     os.destroy_tun(&a).await.expect("release a");
 }
+
+/// B28: a Gateway that is the uplink's own router. XNU refuses a route to a
+/// host via itself; the connected route already covers it, so no pin.
+#[tokio::test]
+#[ignore = "root: changes the host's routes"]
+async fn macos_pin_skipped_for_own_router() {
+    assert_eq!(out("id", &["-u"]).trim(), "0", "run as root");
+    let os = MacOs::new();
+    let uplink = os.uplink().await.expect("uplink").expect("a network is up");
+    let router = uplink.gateway.to_string();
+    let before = route_iface(&router);
+    let pin = Route::gateway_pin(uplink.gateway, &uplink);
+    let added = os.add_route(&pin).await;
+    assert!(
+        matches!(added, Err(PlatformError::AlreadyExists(_))),
+        "pin to the router itself: {added:?}"
+    );
+    assert_eq!(route_iface(&router), before, "router's route untouched");
+}
+
+/// T29 Gate A: a Gateway on a local address (lo0 alias). Its host route
+/// already exists, so the pin is refused (`AlreadyExists`) and traffic to it
+/// stays on lo0 instead of leaving through the uplink router.
+#[tokio::test]
+#[ignore = "root: changes the host's addresses"]
+async fn macos_pin_skipped_for_local_gateway() {
+    const GATEWAY: &str = "10.231.0.1";
+    struct Alias;
+    impl Drop for Alias {
+        fn drop(&mut self) {
+            let _ = Command::new("ifconfig")
+                .args(["lo0", "-alias", GATEWAY])
+                .output();
+        }
+    }
+    assert_eq!(out("id", &["-u"]).trim(), "0", "run as root");
+    let os = MacOs::new();
+    let uplink = os.uplink().await.expect("uplink").expect("a network is up");
+    let o = Command::new("ifconfig")
+        .args(["lo0", "alias", GATEWAY, "255.255.255.255"])
+        .output()
+        .expect("ifconfig");
+    assert!(o.status.success(), "{o:?}");
+    let _alias = Alias;
+    assert_eq!(route_iface(GATEWAY).as_deref(), Some("lo0"));
+    let pin = Route::gateway_pin(GATEWAY.parse().unwrap(), &uplink);
+    let added = os.add_route(&pin).await;
+    if added.is_ok() {
+        os.remove_route(&pin).await.expect("remove pin");
+    }
+    assert!(
+        matches!(added, Err(PlatformError::AlreadyExists(_))),
+        "pin to a local address: {added:?}"
+    );
+    assert_eq!(route_iface(GATEWAY).as_deref(), Some("lo0"));
+}
