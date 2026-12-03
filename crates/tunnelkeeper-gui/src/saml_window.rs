@@ -5,9 +5,9 @@
 //! which answers the Daemon. Values are never logged.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::{mpsc, oneshot};
 use tunnelkeeper_api::wire::{AnswerValues, PromptId};
@@ -31,6 +31,8 @@ struct Login {
     page: Mutex<Option<Url>>,
     /// A result is on its way to the Daemon; later ones are dropped.
     sent: AtomicBool,
+    /// Set once built: popups load here instead (`popup`).
+    window: OnceLock<WebviewWindow>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -83,6 +85,17 @@ impl Login {
                 }
                 false
             }
+        }
+    }
+
+    /// `window.open` / `target=_blank`: never a new window (it would escape this policy and the
+    /// incognito store); an allowed URL loads in this window instead.
+    fn popup(self: &Arc<Self>, u: &Url) {
+        if self.navigation(u)
+            && let Some(w) = self.window.get()
+            && let Err(e) = w.navigate(u.clone())
+        {
+            eprintln!("saml: popup not opened here: {e}");
         }
     }
 
@@ -176,10 +189,11 @@ pub fn open(
         tx,
         page: Mutex::new(None),
         sent: AtomicBool::new(false),
+        window: OnceLock::new(),
     });
     let app2 = app.clone();
     let r = app.run_on_main_thread(move || {
-        let (nav, load) = (login.clone(), login.clone());
+        let (nav, load, pop) = (login.clone(), login.clone(), login.clone());
         // about:blank first: hooks go in before the first IdP byte loads, then navigate.
         let Ok(blank) = Url::parse("about:blank") else {
             return;
@@ -192,6 +206,10 @@ pub fn open(
             // Fresh non-persistent data store per login (V32).
             .incognito(true)
             .on_navigation(move |u| nav.navigation(u))
+            .on_new_window(move |u, _| {
+                pop.popup(&u);
+                NewWindowResponse::Deny
+            })
             .on_page_load(move |w, p| {
                 let url = p.url().clone();
                 *lock(&load.page) = Some(url.clone());
@@ -207,6 +225,7 @@ pub fn open(
                 return;
             }
         };
+        let _ = login.window.set(w.clone());
         let hook = login.clone();
         let _ = w.with_webview(move |pv| {
             hooks::install(

@@ -66,15 +66,10 @@ impl Server {
         }
     }
 
-    /// A cookie set for this host: domain equal to it, or a parent domain (`.example.com`).
+    /// A cookie of this host only. A parent-domain cookie (`Domain=corp.com`) could be set by any
+    /// sibling page of the login flow (an IdP at `idp.corp.com`), so it is not taken.
     fn cookie_domain_ok(&self, domain: &str) -> bool {
-        let d = domain.trim_start_matches('.').to_ascii_lowercase();
-        !d.is_empty()
-            && (self.host == d
-                || self
-                    .host
-                    .strip_suffix(&d)
-                    .is_some_and(|rest| rest.ends_with('.')))
+        domain.eq_ignore_ascii_case(&self.host)
     }
 }
 
@@ -267,7 +262,7 @@ pub struct Cookie {
     pub domain: String,
 }
 
-/// Forti: `SVPNCOOKIE` set for the `saml_server` host → the `cookie` answer.
+/// Forti: `SVPNCOOKIE` of the `saml_server` host itself → the `cookie` answer.
 pub fn forti_from_cookies(server: &Server, cookies: &[Cookie]) -> Option<AnswerValues> {
     let c = cookies.iter().find(|c| {
         c.name == FORTI_COOKIE && server.cookie_domain_ok(&c.domain) && value_ok(&c.value)
@@ -480,7 +475,10 @@ mod tests {
             forti_from_cookies(&s, &jar).unwrap().0["cookie"],
             "SVPNCOOKIE=GOOD"
         );
-        assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", ".example.com")]).is_some());
+        assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", "FW.example.com")]).is_some());
+        // Parent domain: a sibling page (IdP) could have set it.
+        assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", ".example.com")]).is_none());
+        assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", "example.com")]).is_none());
         assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", "ample.com")]).is_none());
         assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", "fw.example.com.evil")]).is_none());
         assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "", "fw.example.com")]).is_none());

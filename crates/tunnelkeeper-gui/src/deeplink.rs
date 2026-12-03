@@ -1,5 +1,5 @@
 //! T5 spike: `globalprotectcallback:` URLs the OS hands to the GUI (§C.gui, GP browser-first SAML).
-//! T32 turns a callback into a cookie submit; until then the GUI only records that one arrived.
+//! T46 turns a callback into a cookie submit; until then the GUI only records that one arrived.
 //! A real callback payload carries the GP prelogin cookie, so only probe nonces are recorded verbatim.
 
 use std::io::Write;
