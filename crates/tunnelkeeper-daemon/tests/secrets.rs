@@ -30,6 +30,7 @@ fn xauth() -> EngineEvent {
         kind: PromptKind::Xauth,
         fields: vec![field("username"), field("password")],
         login_url: None,
+        saml_server: None,
     })
 }
 
@@ -38,6 +39,7 @@ fn otp() -> EngineEvent {
         kind: PromptKind::Otp,
         fields: vec![field("otp")],
         login_url: None,
+        saml_server: None,
     })
 }
 

@@ -395,6 +395,7 @@ fn prompt(kind: PromptKind, fields: Vec<PromptField>) -> PromptRequest {
         kind,
         fields,
         login_url: None,
+        saml_server: None,
     }
 }
 

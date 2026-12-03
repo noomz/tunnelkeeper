@@ -214,6 +214,9 @@ impl Ui for TauriUi {
     fn show_prompt(&self, id: &PromptId) {
         windows::open_prompt(&self.0, id);
     }
+    fn show_saml(&self, id: &PromptId, title: &str, target: &crate::saml::Target) {
+        windows::open_saml(&self.0, id, title, target);
+    }
     fn close_prompt(&self, id: &PromptId) {
         windows::close_prompt(&self.0, id);
     }

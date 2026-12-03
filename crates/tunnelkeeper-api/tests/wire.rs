@@ -222,6 +222,7 @@ fn wire_roundtrip_events() {
             },
         ],
         login_url: None,
+        saml_server: None,
         expires_in_s: 120,
         requested_by: Some(9),
     };
