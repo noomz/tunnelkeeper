@@ -289,6 +289,10 @@ pub struct PromptInfo {
     pub fields: Vec<PromptField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+    /// SAML: https origin (`https://host[:port]`) whose cookie is wanted; set by
+    /// the Daemon, never from Gateway HTML. GP `login_url` is the IdP (§C.api T32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saml_server: Option<String>,
     /// Seconds left; the Daemon owns the deadline.
     pub expires_in_s: u32,
     /// `conn` of the Client whose `connect` raised it.

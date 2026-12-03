@@ -11,6 +11,7 @@ use tunnelkeeper_api::wire::PromptId;
 
 use crate::agent::Cmd;
 use crate::form::{Submitted, View};
+use crate::{saml, saml_window};
 
 pub struct Windows {
     tx: mpsc::UnboundedSender<Cmd>,
@@ -79,6 +80,33 @@ pub fn open_prompt(app: &AppHandle, id: &PromptId) {
     map.insert(l.clone(), id.clone());
     drop(map);
     open(app, l, "prompt.html");
+}
+
+/// The built-in SAML window of a prompt (T32). Its `saml-*` label is in the prompt map, so
+/// `close_prompt` closes it, but matches no capability: no command reaches it.
+pub fn open_saml(app: &AppHandle, id: &PromptId, title: &str, target: &saml::Target) {
+    let st = app.state::<Windows>();
+    let mut map = lock(&st.prompts);
+    let existing = map.iter().find(|(_, p)| *p == id).map(|(l, _)| l.clone());
+    if let Some(w) = existing.as_ref().and_then(|l| app.get_webview_window(l)) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if let Some(l) = existing {
+        map.remove(&l);
+    }
+    let l = label("saml");
+    map.insert(l.clone(), id.clone());
+    drop(map);
+    saml_window::open(
+        app,
+        l,
+        title.to_owned(),
+        id.clone(),
+        target.clone(),
+        st.tx.clone(),
+    );
 }
 
 pub fn close_prompt(app: &AppHandle, id: &PromptId) {
@@ -172,6 +200,25 @@ pub fn close_window(window: WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    /// V32: the SAML window (`saml-*`) is reached by no capability: no command, no core or plugin
+    /// permission, no remote URL may call in.
+    #[test]
+    fn saml_window_has_no_bridge() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        for f in std::fs::read_dir(dir).unwrap() {
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(f.unwrap().path()).unwrap()).unwrap();
+            assert!(v.get("remote").is_none() && v.get("webviews").is_none());
+            for w in v["windows"].as_array().unwrap() {
+                let glob = w.as_str().unwrap();
+                let prefix = glob.strip_suffix('*').unwrap_or(glob);
+                assert!(!"saml-0".starts_with(prefix), "{glob} matches saml windows");
+                assert!(!prefix.is_empty(), "{glob} matches every window");
+            }
+        }
+        assert!(super::label("saml").starts_with("saml-"));
+    }
 
     /// Only the two window kinds get commands, and only their own; no core or plugin permission.
     #[test]

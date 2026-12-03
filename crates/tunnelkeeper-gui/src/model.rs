@@ -424,6 +424,7 @@ pub mod fixture {
             kind: PromptKind::Password,
             fields,
             login_url: None,
+            saml_server: None,
             expires_in_s: 120,
             requested_by: by,
         }

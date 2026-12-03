@@ -318,6 +318,11 @@ async fn gp_saml_gateway_stage() {
         EngineEvent::Prompt(p) => {
             assert_eq!(p.kind, PromptKind::Saml);
             assert_eq!(p.login_url.as_deref(), Some("https://idp.example.com/sso"));
+            // T32: the cookie wanted is the chosen gateway's, not the portal's.
+            assert_eq!(
+                p.saml_server.as_deref(),
+                Some("https://gw2.example.com:8443")
+            );
         }
         e => panic!("{e:?}"),
     }
@@ -380,6 +385,10 @@ async fn forti_saml_skips_login() {
             assert_eq!(
                 p.login_url.as_deref(),
                 Some("https://fw.example.com:10443/remote/saml/start?realm=staff")
+            );
+            assert_eq!(
+                p.saml_server.as_deref(),
+                Some("https://fw.example.com:10443")
             );
         }
         e => panic!("{e:?}"),

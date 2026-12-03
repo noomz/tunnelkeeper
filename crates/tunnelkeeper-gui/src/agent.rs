@@ -22,7 +22,8 @@ use tunnelkeeper_api::{Client, ClientError, ErrorCode, Mirror, Update};
 use tunnelkeeper_keychain::{Fill, Store, Vault};
 
 use crate::form::{self, Submitted, View};
-use crate::model::{Link, Note, Tracker, clean, profile_of};
+use crate::model::{Link, Note, Tracker, clean, profile_of, prompt_name};
+use crate::saml;
 
 /// What the task shows. Calls must not block.
 pub trait Ui: Send + 'static {
@@ -30,8 +31,13 @@ pub trait Ui: Send + 'static {
     fn notify(&self, note: Note);
     /// Open (or raise) the window of a prompt, with focus.
     fn show_prompt(&self, id: &PromptId);
+    /// Open (or raise) the built-in SAML window of a prompt (T32).
+    fn show_saml(&self, id: &PromptId, title: &str, target: &saml::Target);
     fn close_prompt(&self, id: &PromptId);
 }
+
+/// What this Client can host (V27: grants nothing).
+const CAPS: [&str; 1] = ["saml"];
 
 pub type Stores = Arc<dyn Fn() -> Option<Box<dyn Store>> + Send + Sync>;
 
@@ -47,6 +53,8 @@ pub enum Cmd {
     /// From a vault thread.
     Filled(PromptId, Fill, bool),
     Warning(String, String),
+    /// From a SAML window: the answer it found. Empty reply = sent.
+    SamlResult(PromptId, AnswerValues, oneshot::Sender<Vec<String>>),
 }
 
 /// Wait between attempts to reach the Daemon.
@@ -181,7 +189,7 @@ impl<U: Ui> Agent<U> {
         self.ui.render(&self.link, None);
         loop {
             let Some(c) = client.as_mut() else {
-                let connect = Client::connect(self.socket.clone(), Vec::new());
+                let connect = Client::connect(self.socket.clone(), CAPS.map(String::from).to_vec());
                 match tokio::time::timeout(ATTACH_TIMEOUT, connect).await {
                     Ok(Ok(c)) => {
                         self.link = Link::Up;
@@ -246,7 +254,7 @@ impl<U: Ui> Agent<U> {
                     }
                     Some(Cmd::Forget(p, reply)) => self.forget(p, None, reply),
                     Some(Cmd::View(_, reply)) => { let _ = reply.send(None); }
-                    Some(Cmd::Submit(_, _, reply)) => {
+                    Some(Cmd::Submit(_, _, reply) | Cmd::SamlResult(_, _, reply)) => {
                         let _ = reply.send(vec!["The Daemon is not reachable.".into()]);
                     }
                     Some(_) => {}
@@ -293,6 +301,10 @@ impl<U: Ui> Agent<U> {
             Cmd::Forget(profile, reply) => self.forget(profile, Some(c.mirror()), reply),
             Cmd::Filled(id, fill, has_store) => self.filled(&id, fill, has_store, c).await,
             Cmd::Warning(profile, w) => self.ui.notify(Note::Refused(profile, clean(&w))),
+            Cmd::SamlResult(id, values, reply) => {
+                let errors = self.answer(&id, values, c).await;
+                let _ = reply.send(errors);
+            }
         }
     }
 
@@ -448,9 +460,23 @@ impl<U: Ui> Agent<U> {
         };
         o.show = true;
         if o.fill.is_some() {
-            self.ui.show_prompt(id);
+            self.show(id);
         } else {
             self.fill(id);
+        }
+    }
+
+    /// SAML prompts with a usable `saml_server` get the built-in window, others the form.
+    fn show(&self, id: &PromptId) {
+        let Some(o) = self.open.get(id) else {
+            return;
+        };
+        match saml::target(&o.info) {
+            Some(t) => {
+                let title = format!("{}: {}", o.profile, prompt_name(o.info.kind));
+                self.ui.show_saml(id, &title, &t);
+            }
+            None => self.ui.show_prompt(id),
         }
     }
 
@@ -494,11 +520,11 @@ impl<U: Ui> Agent<U> {
             if let Some(o) = self.open.get_mut(id) {
                 o.show = true;
                 if o.fill.is_some() {
-                    self.ui.show_prompt(id);
+                    self.show(id);
                 }
             }
         } else if o.show {
-            self.ui.show_prompt(id);
+            self.show(id);
         }
     }
 

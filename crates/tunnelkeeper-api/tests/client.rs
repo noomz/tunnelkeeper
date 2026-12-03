@@ -195,6 +195,7 @@ async fn client_against_fake_daemon_gap_resyncs() {
         kind: PromptKind::Otp,
         fields: vec![],
         login_url: None,
+        saml_server: None,
         expires_in_s: 100,
         requested_by: Some(11),
     };

@@ -1,12 +1,20 @@
 //! Tray/menubar GUI Client.
-#![forbid(unsafe_code)]
+// V10: unsafe only in `macos_webview` (WebKit hooks of the SAML window, T32).
+#![deny(unsafe_code)]
 
 mod agent;
 mod autostart;
 mod deeplink;
 mod form;
+#[cfg(target_os = "linux")]
+mod linux_webview;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_webview;
 mod model;
 mod probe;
+mod saml;
+mod saml_window;
 mod tray;
 mod windows;
 

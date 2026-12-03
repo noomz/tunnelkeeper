@@ -46,6 +46,7 @@ fn prompt(n: u64, requested_by: Option<u64>) -> PromptInfo {
         kind: PromptKind::Password,
         fields: vec![],
         login_url: None,
+        saml_server: None,
         expires_in_s: 120,
         requested_by,
     }

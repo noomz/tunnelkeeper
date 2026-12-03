@@ -149,6 +149,7 @@ mod tests {
             kind,
             fields,
             login_url: None,
+            saml_server: None,
         }
     }
 

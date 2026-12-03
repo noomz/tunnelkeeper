@@ -120,6 +120,11 @@ impl Target {
         }
     }
 
+    /// `https://<authority>`: the SAML prompt's `saml_server` (§C.api T32).
+    pub fn origin(&self) -> String {
+        format!("https://{}", self.authority)
+    }
+
     /// Forti SAML start page the Client opens (§C.engine T25).
     pub fn forti_saml_url(&self, realm: Option<&str>) -> String {
         match realm {
@@ -585,6 +590,7 @@ fn request(kind: PromptKind, fields: Vec<PromptField>, login_url: Option<String>
         kind,
         fields,
         login_url,
+        saml_server: None,
     }
 }
 
@@ -626,14 +632,17 @@ pub fn otp_prompt(message: Option<&str>) -> PromptRequest {
     request(PromptKind::Otp, vec![otp], None)
 }
 
-/// GP: username (non-secret) + cookie; Forti: cookie only.
-pub fn saml_prompt(flavor: Flavor, login_url: String) -> PromptRequest {
+/// GP: username (non-secret) + cookie; Forti: cookie only. `saml_server`:
+/// origin of the stage's Target (`Target::origin`), whose cookie the Client takes.
+pub fn saml_prompt(flavor: Flavor, login_url: String, saml_server: String) -> PromptRequest {
     let mut fields = Vec::new();
     if flavor == Flavor::Gp {
         fields.push(field("username", false, false, false));
     }
     fields.push(field("cookie", true, true, false));
-    request(PromptKind::Saml, fields, Some(login_url))
+    let mut req = request(PromptKind::Saml, fields, Some(login_url));
+    req.saml_server = Some(saml_server);
+    req
 }
 
 /// What one hook report means for the session.

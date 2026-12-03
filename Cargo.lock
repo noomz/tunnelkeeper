@@ -4938,6 +4938,12 @@ dependencies = [
 name = "tunnelkeeper-gui"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "javascriptcore-rs",
+ "objc2",
+ "objc2-foundation",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "tauri",
@@ -4950,6 +4956,8 @@ dependencies = [
  "tunnelkeeper-import",
  "tunnelkeeper-keychain",
  "tunnelkeeper-platform",
+ "url",
+ "webkit2gtk",
  "zeroize",
 ]
 

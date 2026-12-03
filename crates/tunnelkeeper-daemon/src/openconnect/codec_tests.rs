@@ -464,7 +464,11 @@ fn saml() {
         assert!(saml_cookie(f, a, false).is_none(), "{a:?}");
     }
 
-    let p = saml_prompt(Flavor::Gp, "https://idp/".into());
+    let p = saml_prompt(
+        Flavor::Gp,
+        "https://idp/".into(),
+        "https://vpn.example".into(),
+    );
     assert_eq!(p.kind, PromptKind::Saml);
     let names: Vec<_> = p
         .fields
@@ -473,8 +477,11 @@ fn saml() {
         .collect();
     assert_eq!(names, [("username", false, false), ("cookie", true, true)]);
     assert_eq!(p.login_url.as_deref(), Some("https://idp/"));
+    assert_eq!(p.saml_server.as_deref(), Some("https://vpn.example"));
     assert_eq!(
-        saml_prompt(Flavor::Forti, "https://x/".into()).fields.len(),
+        saml_prompt(Flavor::Forti, "https://x/".into(), "https://x".into())
+            .fields
+            .len(),
         1
     );
 }

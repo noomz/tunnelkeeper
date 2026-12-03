@@ -23,7 +23,8 @@ pub struct View {
     pub fields: Vec<FieldView>,
     /// Labels of fields answered from saved values.
     pub saved: Vec<String>,
-    /// SAML until T32: the page to open by hand. Only https (V32).
+    /// SAML without a usable `saml_server` (older Daemon): the page to open by hand, the cookie
+    /// typed. Only https (V32). Otherwise the built-in window answers (T32).
     pub login_url: Option<String>,
     /// Set when the prompt cannot be answered here.
     pub refused: Option<String>,

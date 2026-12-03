@@ -53,6 +53,8 @@ pub struct PromptRequest {
     pub fields: Vec<PromptField>,
     /// SAML only.
     pub login_url: Option<String>,
+    /// SAML only: https origin whose cookie is wanted (§C.api T32).
+    pub saml_server: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

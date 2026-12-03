@@ -22,6 +22,7 @@ const WAIT: Duration = Duration::from_secs(10);
 enum Ev {
     Note(Note),
     Show(PromptId),
+    Saml(PromptId, String),
     Close(PromptId),
 }
 
@@ -40,6 +41,9 @@ impl Ui for FakeUi {
     }
     fn show_prompt(&self, id: &PromptId) {
         let _ = self.ev.send(Ev::Show(id.clone()));
+    }
+    fn show_saml(&self, id: &PromptId, _title: &str, t: &crate::saml::Target) {
+        let _ = self.ev.send(Ev::Saml(id.clone(), t.login_url.to_string()));
     }
     fn close_prompt(&self, id: &PromptId) {
         let _ = self.ev.send(Ev::Close(id.clone()));
@@ -66,7 +70,7 @@ impl Peer {
             partial: Vec::new(),
             seq: 0,
         };
-        assert!(matches!(p.recv().await, ClientMsg::Hello(h) if h.caps.is_empty()));
+        assert!(matches!(p.recv().await, ClientMsg::Hello(h) if h.caps == ["saml"]));
         p.send(DaemonMsg::Snapshot(snap)).await;
         p
     }
@@ -188,6 +192,23 @@ impl Rig {
         peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
             .await;
         let p = prompt(1, 1, Some(7), fields);
+        self.raise(peer, p).await
+    }
+
+    /// Like `own_prompt`, for a prompt built by the test (raised after the same connect).
+    async fn own(&mut self, peer: &mut Peer, p: PromptInfo) -> PromptId {
+        self.own_prompt(peer, Vec::new()).await;
+        // own_prompt raised prompt 1 without fields: close it, then raise the real one.
+        peer.event(Event::PromptClosed {
+            id: PromptId::new(1, 1),
+            outcome: PromptOutcome::Cancelled,
+            by: None,
+        })
+        .await;
+        self.raise(peer, p).await
+    }
+
+    async fn raise(&mut self, peer: &mut Peer, p: PromptInfo) -> PromptId {
         let id = p.id.clone();
         peer.event(Event::Prompt(p)).await;
         id
@@ -418,4 +439,67 @@ async fn unreachable_daemon_shows_down() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("link never went down: {:?}", link.lock().unwrap());
+}
+
+fn saml(n: u64, server: Option<&str>) -> PromptInfo {
+    let mut p = prompt(
+        n,
+        1,
+        Some(7),
+        vec![field("username", false, false), field("cookie", true, true)],
+    );
+    p.kind = tunnelkeeper_api::wire::PromptKind::Saml;
+    p.login_url = Some("https://idp.example/sso".into());
+    p.saml_server = server.map(Into::into);
+    p.expires_in_s = 300;
+    p
+}
+
+/// T32: a SAML prompt with a `saml_server` opens the built-in window; the result it finds is
+/// the answer, and the window closes once the Daemon takes it.
+#[tokio::test]
+async fn saml_prompt_opens_window_and_answers_with_its_result() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig
+        .own(&mut d, saml(2, Some("https://vpn.example.com")))
+        .await;
+    loop {
+        match rig.ev().await {
+            Ev::Saml(got, url) => {
+                assert_eq!((got, url.as_str()), (id.clone(), "https://idp.example/sso"));
+                break;
+            }
+            Ev::Close(_) => {}
+            e => panic!("{e:?}"),
+        }
+    }
+    let mut a = AnswerValues::default();
+    a.0.insert("username".into(), "bob".into());
+    a.0.insert("cookie".into(), "prelogin-cookie=C1".into());
+    let (tx, rx) = oneshot::channel();
+    rig.tx.send(Cmd::SamlResult(id.clone(), a, tx)).unwrap();
+    let got = d.accept_answer().await;
+    assert_eq!(got.0["cookie"], "prelogin-cookie=C1");
+    assert_eq!(got.0["username"], "bob");
+    assert!(rx.await.unwrap().is_empty());
+    assert_eq!(rig.ev().await, Ev::Close(id));
+}
+
+/// An older Daemon sends no `saml_server`: no origin to check, so the typed form instead.
+#[tokio::test]
+async fn saml_prompt_without_server_uses_the_form() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own(&mut d, saml(2, None)).await;
+    loop {
+        match rig.ev().await {
+            Ev::Show(got) => {
+                assert_eq!(got, id);
+                break;
+            }
+            Ev::Close(_) => {}
+            e => panic!("{e:?}"),
+        }
+    }
 }

@@ -481,7 +481,12 @@ impl Actor {
     fn ask_saml(&mut self, id: &TunnelId, at_gateway: bool, url: String) {
         let s = self.sessions.get_mut(id).expect("session");
         s.need = Some(Need::Saml { at_gateway });
-        let req = codec::saml_prompt(s.target.flavor, url);
+        // Gateway stage: the cookie is the chosen gateway's (B20).
+        let server = match (&s.chosen, at_gateway) {
+            (Some(name), true) => s.target.gateway_stage(name).origin(),
+            _ => s.target.origin(),
+        };
+        let req = codec::saml_prompt(s.target.flavor, url, server);
         self.report(id, EngineEvent::Prompt(req));
     }
 
