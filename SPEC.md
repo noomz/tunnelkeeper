@@ -68,7 +68,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V26: Ids from an earlier epoch refused; events `seq` strictly rising within epoch; snapshot + subscribe atomic. test: `epoch_seq_rules` (L0).
 - V27: `caps` never change what a Client may do; authorization = socket group + peer uid only. test: `caps_grant_nothing` (L0).
 - V28: Daemon health on macOS judged by socket connect, never `SMAppService.status`. test: GUI checklist item "approval + moved bundle" (L4; pending T39) + view-model test `health_by_socket` (L0).
-- V29: Frozen identifiers (§C.pkg) unchanged. test: `identifier_freeze_check` (CI compares bundle/plist/codesign ids to list; pending T34).
+- V29: Frozen identifiers (§C.pkg) unchanged. test: `identifier_freeze_check` (CI step, `macos_package` job: sources + built bundle Info.plist/Daemon plist/codesign ids vs list; `identifier_freeze_check_test` mutations fail).
 - V30: Every §V id maps to a named test or checklist item. test: `invariant_xref` (CI fails on unmapped id).
 - V31: Daemon never stores one-time answers for replay; mid-life prompt unanswered by deadline → `failed auth_needed`, no retry. test: `unanswered_prompt_fails` (L0).
 - V32: SAML built-in window: non-persistent data store, no JS bridge, https-only except final Gateway redirect; Client checks scheme/origin/redirects; Daemon receives cookie only. test: GUI checklist "SAML window" (L4; pending T39) + `saml_url_checks` (L0).
@@ -83,11 +83,10 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (33: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33) → [spec/T.done.md](spec/T.done.md).
+Done rows (34: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
-| T34 | . | macOS packaging: bundle layout, inside-out signing, frozen ids, notarized `.dmg`, cask (`binary`, `uninstall`, `zap`) | V12,V29,I.pkg |
 | T35 | . | Linux packaging: `.deb` split, hardened systemd unit, group postinst, prerm/purge, xdg autostart, signed apt repo, AUR `-bin` | I.pkg,I.os |
 | T36 | . | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check | V8,V29,I.pkg |
 | T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
@@ -138,3 +137,4 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B29 | 2026-12-02 | nothing created the `tunnelkeeper` group on macOS | T33,§C.pkg |
 | B30 | 2026-12-03 | SAML window: hooks after first load, navigate in closure, parent-domain cookie | §C.gui,T32,V32 |
 | B31 | 2026-12-04 | SMAppService `register` right after own `unregister` → brief EPERM | §C.gui |
+| B32 | 2026-12-04 | cask `postflight_steps` `open` sandboxed → LaunchServices error, GUI not started | §C.pkg,T34 |

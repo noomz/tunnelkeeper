@@ -20,5 +20,9 @@
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>StandardOutPath</key>
+	<string>/Library/Logs/tunnelkeeper/launchd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/tunnelkeeper/launchd.log</string>
 </dict>
 </plist>

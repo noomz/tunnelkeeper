@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# macOS release packaging (SPEC §C.pkg, T34): Tunnelkeeper.app with the bundled Engines, signed
+# inside-out, in a .dmg; notarized + stapled (app first, then dmg) when a notarytool profile is set.
+# Run as a user on an arm64 Mac (Engines are arm64 only). Never rebuilds Engines: they come from the
+# named bundle release engines-<hash> (§C.pkg), checked against its sha256 and SHA256SUMS.
+#
+#   packaging/macos/build.sh
+#
+# Env:
+#   TK_SIGN_IDENTITY   codesign identity: Developer ID Application for release; CI uses one throwaway
+#                      self-signed identity for every binary (V12 needs one leaf). Required.
+#   TK_SIGN_KEYCHAIN   keychain holding the identity (optional).
+#   TK_NO_TIMESTAMP=1  sign with --timestamp=none (offline / self-signed CI).
+#   TK_NOTARY_PROFILE  notarytool keychain profile (xcrun notarytool store-credentials <name>).
+#                      Unset → dmg built but not notarized, said on the last line.
+#   TK_ENGINES         Engines dir holding openvpn, openconnect, charon (default: release bundle,
+#                      cached in TK_ENGINES_CACHE, default ~/.cache/tunnelkeeper-engines).
+#   TK_OUT             output dir (default target/release/macos).
+# Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64.dmg
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+log() { printf '== package: %s\n' "$*" >&2; }
+die() { printf 'package: FAIL. %s\n' "$*" >&2; exit 1; }
+
+: "${TK_SIGN_IDENTITY:?set TK_SIGN_IDENTITY to a codesign identity}"
+[ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs an arm64 Mac"
+# tauri.conf.json bundle.macOS.files names ../../target/release/tunnelkeeper.
+[ -z "${CARGO_TARGET_DIR:-}" ] || [ "$CARGO_TARGET_DIR" = "$repo/target" ] \
+  || die "CARGO_TARGET_DIR must be unset (bundle files point into $repo/target)"
+out=${TK_OUT:-$repo/target/release/macos}
+platform=macos-arm64
+engines_names=(openvpn openconnect charon)
+ts=--timestamp
+[ "${TK_NO_TIMESTAMP:-}" = 1 ] && ts=--timestamp=none
+kc=()
+[ -n "${TK_SIGN_KEYCHAIN:-}" ] && kc=(--keychain "$TK_SIGN_KEYCHAIN")
+sign() { codesign -f -s "$TK_SIGN_IDENTITY" ${kc[@]+"${kc[@]}"} "$ts" "$@"; }
+
+# Release bundle engines-<hash> → cache; tarball sha256, then the bundle's own SHA256SUMS.
+engines() {
+  [ -z "${TK_ENGINES:-}" ] || { echo "$TK_ENGINES"; return; }
+  local id dir
+  id=engines-$("$repo/engines/hash.sh")
+  dir=${TK_ENGINES_CACHE:-$HOME/.cache/tunnelkeeper-engines}/$id
+  if [ ! -f "$dir/ok" ]; then
+    rm -rf "$dir"; mkdir -p "$dir"
+    log "fetch $id"
+    gh release download "$id" --dir "$dir" -R "${GITHUB_REPOSITORY:-noomz/tunnelkeeper}" \
+      || die "no release $id (engines/** changed? run the engines workflow)"
+    (cd "$dir" && shasum -a 256 -c "$id.tar.gz.sha256" >&2 && tar xzf "$id.tar.gz") \
+      || die "$id tarball checksum"
+    (cd "$dir/$id" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "$id SHA256SUMS"
+    touch "$dir/ok"
+  fi
+  echo "$dir/$id/bin/$platform"
+}
+
+leaf() { # sha256 of the leaf certificate codesign recorded on $1
+  local d sum
+  d=$(mktemp -d)
+  (cd "$d" && codesign -d --extract-certificates=c "$1" 2>/dev/null) || true
+  [ -s "$d/c0" ] || die "no certificate on $1 (unsigned or ad-hoc)"
+  sum=$(shasum -a 256 < "$d/c0" | cut -d' ' -f1)
+  rm -rf "$d"
+  echo "$sum"
+}
+
+# minos of every Mach-O ≤ LSMinimumSystemVersion (B1: nothing may ask for more than the bundle).
+minos_check() {
+  local app=$1 min f v
+  min=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+  for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+    v=$(vtool -show-build "$f" | awk '$1=="minos"{print $2; exit}')
+    [ -n "$v" ] || die "no minos in $f"
+    [ "$(printf '%s\n%s\n' "$v" "$min" | sort -V | tail -1)" = "$min" ] \
+      || die "$f minos $v > LSMinimumSystemVersion $min"
+    echo "minos $v  ${f#"$app"/}" >&2
+  done
+}
+
+notarize() { # <file> <what>
+  local res id
+  log "notarize $2"
+  res=$(xcrun notarytool submit "$1" --keychain-profile "$TK_NOTARY_PROFILE" --wait --output-format json) \
+    || die "notarytool submit $2: $res"
+  id=$(printf '%s' "$res" | plutil -extract id raw -o - - 2>/dev/null || true)
+  if [ "$(printf '%s' "$res" | plutil -extract status raw -o - - 2>/dev/null)" != Accepted ]; then
+    [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$TK_NOTARY_PROFILE" >&2 || true
+    die "notarization of $2: $res"
+  fi
+  echo "notarized $2: $id" >&2
+}
+
+eng=$(engines)
+for n in "${engines_names[@]}"; do [ -f "$eng/$n" ] || die "no Engine $eng/$n"; done
+
+log "build (B1: plain cargo build, then tauri bundle only)"
+# tauri build exports MACOSX_DEPLOYMENT_TARGET; with Xcode 27.2 ld any value >= 15.0 breaks proc-macro
+# dylibs (B1). Plain cargo build leaves it unset; LSMinimumSystemVersion (26.0) gates launch.
+unset MACOSX_DEPLOYMENT_TARGET
+cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p tunnelkeeper
+cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p tunnelkeeper-gui --features tauri/custom-protocol
+(cd "$repo/crates/tunnelkeeper-gui" && cargo tauri bundle --bundles app --no-sign)
+built=$repo/target/release/bundle/macos/Tunnelkeeper.app
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$built/Contents/Info.plist")
+
+rm -rf "$out"; mkdir -p "$out"
+app=$out/Tunnelkeeper.app
+dmg=$out/Tunnelkeeper-$version-arm64.dmg
+ditto "$built" "$app"
+
+log "Engines → Contents/Helpers"
+mkdir -p "$app/Contents/Helpers"
+for n in "${engines_names[@]}"; do install -m 0755 "$eng/$n" "$app/Contents/Helpers/$n"; done
+# Strict signing refuses Finder info / resource forks; downloaded copies carry extended attributes.
+xattr -cr "$app"
+
+log "sign inside-out (no --deep, hardened runtime, no entitlements)"
+for n in "${engines_names[@]}"; do
+  sign --options runtime -i "space.noomz.tunnelkeeper.engine.$n" "$app/Contents/Helpers/$n"
+done
+sign --options runtime -i space.noomz.tunnelkeeper.cli "$app/Contents/MacOS/tunnelkeeper"
+sign --options runtime "$app"
+
+log "verify"
+codesign --verify --strict --verbose=2 "$app"
+want=$(leaf "$app")
+for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+  codesign --verify --strict "$f"
+  [ "$(leaf "$f")" = "$want" ] || die "${f#"$app"/}: leaf certificate differs from the app's (V12)"
+  [ -z "$(codesign -d --entitlements - --xml "$f" 2>/dev/null)" ] || die "${f#"$app"/} has entitlements"
+  flags=$(codesign -d --verbose=2 "$f" 2>&1)
+  [[ $flags == *"flags="*"(runtime)"* ]] || die "${f#"$app"/}: no hardened runtime"
+done
+minos_check "$app"
+"$repo/ci/binary_link_check.sh" "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"
+"$repo/ci/identifier_freeze_check.sh" "$app"
+
+if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
+  zip=$out/notarize-app.zip
+  ditto -c -k --keepParent "$app" "$zip"
+  notarize "$zip" app
+  rm -f "$zip"
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+fi
+
+log "dmg"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+ditto "$app" "$stage/Tunnelkeeper.app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -quiet -volname Tunnelkeeper -srcfolder "$stage" -format UDZO -ov "$dmg"
+sign "$dmg"
+codesign --verify --strict "$dmg"
+
+if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
+  notarize "$dmg" dmg
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  spctl -a -vv -t exec "$app"
+  spctl -a -vv -t open --context context:primary-signature "$dmg"
+  echo "package: ok, notarized: $dmg"
+else
+  echo "package: ok, NOT notarized (TK_NOTARY_PROFILE unset): $dmg"
+fi
