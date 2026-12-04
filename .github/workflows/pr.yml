@@ -127,6 +127,34 @@ jobs:
       - name: l2
         run: sudo target/l2-kit/run.sh test
 
+  # T34 (V29): the release recipe packaging/macos/build.sh end to end with a throwaway self-signed
+  # identity (one leaf for every binary, V12; no secrets), not notarized; then the frozen ids in the
+  # sources and in the built bundle. Notarization runs where the Developer ID lives (T36 release).
+  macos_package:
+    runs-on: macos-26
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Throwaway runner: lets codesign find the self-signed identity.
+      TK_L2_KEYCHAIN_SEARCH: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.12.5
+      - name: identifier_freeze_check_test
+        run: ci/identifier_freeze_check_test.sh
+      - id: engines
+        run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-engines
+          key: engines-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      - name: package
+        run: TK_NO_TIMESTAMP=1 ci/l2/sign.sh "$RUNNER_TEMP/kc" --run packaging/macos/build.sh
+      - name: identifier_freeze_check
+        run: ci/identifier_freeze_check.sh target/release/macos/Tunnelkeeper.app
+
   # T2 spike: does hosted macos-26 give root utun + PF_ROUTE + SCDynamicStore?
   # Pass -> L2 runs here. Fail -> L2 for macOS 26 moves to a local Tart VM (§C.test).
   l2_probe:

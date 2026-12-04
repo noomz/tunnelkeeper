@@ -37,3 +37,4 @@ Moved from SPEC.md §T; rows verbatim. Open rows stay in SPEC.md.
 | T31 | x | GUI (Tauri): tray/menubar menu, icon states, notifications, prompt windows, focus rules, Start at login, Forget, view-model L0 tests | V28,I.api |
 | T32 | x | GUI SAML built-in window: locked-down incognito webview, WebKit hooks (GP headers / HTML comment, Forti `SVPNCOOKIE`) on macOS + Linux, `saml_server` on SAML prompt (Daemon + API), `caps:["saml"]` (user 2026-12-03: browser-first split to T46) | V32,V27,V10,I.api |
 | T33 | x | GUI macOS lifecycle: `SMAppService` register + approval guide, socket health, `/Applications` move, Install CLI symlink; `tunnelkeeper` group + user membership on macOS (B29: Daemon creates) | V28,I.os |
+| T34 | x | macOS packaging: bundle layout, inside-out signing, frozen ids, notarized `.dmg`, cask (`binary`, `uninstall`, `zap`) | V12,V29,I.pkg |

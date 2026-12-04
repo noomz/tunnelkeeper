@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # One throwaway self-signed code-signing identity signs the CLI/Daemon and every Engine (V12: same
 # leaf; §C.pkg: dev + L2 CI). Usage: ci/l2/sign.sh <keychain-dir> <path=identifier>...
+#        ci/l2/sign.sh <keychain-dir> --run <command>...   (runs it with TK_SIGN_IDENTITY + TK_SIGN_KEYCHAIN
+#        set to the throwaway identity, e.g. packaging/macos/build.sh in CI; T34)
 # Meant for a throwaway machine (Tart VM, hosted runner). TK_L2_KEYCHAIN_SEARCH=1 adds the keychain to the
 # user's search list while signing, where codesign finds no identity without it; off by default so a
 # maintainer Mac's list is never touched.
@@ -8,6 +10,7 @@ set -euo pipefail
 kc=$1; shift
 mkdir -p "$kc"
 ring=$kc/tk.keychain
+start=$PWD
 cd "$kc"
 cat > cs.cnf <<'EOF'
 [req]
@@ -41,6 +44,12 @@ else
   trap 'security delete-keychain "$ring"' EXIT
 fi
 hash=$("$ossl" x509 -in cert.pem -outform der | shasum -a 1 | cut -d' ' -f1)
+if [ "${1:-}" = --run ]; then
+  shift
+  cd "$start"
+  TK_SIGN_IDENTITY=$hash TK_SIGN_KEYCHAIN=$ring "$@"
+  exit
+fi
 for pair in "$@"; do
   codesign -f -s "$hash" --keychain "$ring" --options runtime -i "${pair##*=}" "${pair%=*}"
 done
