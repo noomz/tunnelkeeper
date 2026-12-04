@@ -244,6 +244,11 @@ impl T {
         panic!("config never piped");
     }
 
+    fn alive(&self, n: usize) -> bool {
+        let pid = self.seen.lock().unwrap().started[n].pid;
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
+    }
+
     fn kill(&self, n: usize) {
         let pid = self.seen.lock().unwrap().started[n].pid;
         nix::sys::signal::kill(
@@ -660,4 +665,22 @@ async fn reconnect_holds_process() {
         m.lines.next_line().await.unwrap().is_none(),
         "management closed"
     );
+}
+
+/// V38 (adapter half): `drain` stops every openvpn, one the driver already
+/// stopped and one still up, and resolves only once both have exited.
+#[tokio::test]
+async fn drain_waits_for_exit() {
+    let mut t = T::new();
+    let (a, b) = (TunnelId::new(1, 1), TunnelId::new(1, 2));
+    t.ovpn.start(&a, &ovpn_spec("a", false), "tk0");
+    let _ma = t.attach().await;
+    t.ovpn.start(&b, &ovpn_spec("b", false), "tk1");
+    let _mb = t.attach().await;
+    assert!(t.alive(0) && t.alive(1));
+    t.ovpn.stop(&a);
+    tokio::time::timeout(Duration::from_secs(10), t.ovpn.drain())
+        .await
+        .expect("drained in time");
+    assert!(!t.alive(0) && !t.alive(1), "every openvpn exited");
 }

@@ -10,7 +10,7 @@ use tunnelkeeper_api::wire::{FailReason, TunnelId, TunnelState};
 use tunnelkeeper_l1::cmd::{eventually, output, run};
 use tunnelkeeper_l1::drive::{Answers, Driver};
 use tunnelkeeper_l1::journal;
-use tunnelkeeper_l2::daemon::STATE;
+use tunnelkeeper_l2::daemon::{SOCKET, STATE};
 use tunnelkeeper_l2::host;
 use tunnelkeeper_l2::lab::GATEWAY;
 use tunnelkeeper_l2::{Lab, Openvpn};
@@ -152,6 +152,62 @@ async fn journal_cleanup_after_kill9() {
         "nothing was left to revert: the test proves nothing\n{}",
         lab.daemon.log()
     );
+}
+
+/// V38: SIGTERM (what an uninstall sends) tears every Tunnel down before the
+/// Daemon exits. `launchctl bootout` stops the job without a restart, so
+/// everything asserted is the stopped Daemon's own teardown, not the next
+/// start's journal revert (V1).
+#[tokio::test]
+#[ignore = "L2: root"]
+async fn sigterm_teardown() {
+    let lab = fake();
+    let base = lab.state();
+    let mut d = driver(&lab).await;
+    let (_, _) = up(&lab, &mut d, "").await;
+    let engines = lab.daemon.engines_named("openvpn");
+    assert_eq!(engines.len(), 1, "{engines:?}");
+    assert!(!journal::live(Path::new(STATE)).is_empty());
+    assert!(!host::services().is_empty());
+    drop(d);
+    lab.daemon.bootout_and_wait_exit();
+    // Only a second Daemon could have reverted for this one.
+    assert!(
+        std::os::unix::net::UnixStream::connect(SOCKET).is_err(),
+        "a Daemon is up again"
+    );
+    // Teardown waits for every Engine to exit before the Daemon does.
+    assert!(
+        !output("kill", &["-0", &engines[0].0.to_string()])
+            .status
+            .success(),
+        "Engine outlived the Daemon"
+    );
+    assert_eq!(lab.state(), base, "host not back to baseline");
+    assert_eq!(journal::live(Path::new(STATE)), vec![]);
+    let log = lab.daemon.log();
+    let stopped: Vec<&str> = log.lines().filter(|l| l.contains("stopped")).collect();
+    assert_eq!(stopped.len(), 1, "{log}");
+    assert!(
+        stopped[0].contains("reverted=0")
+            && stopped[0].contains("kept=0")
+            && stopped[0].contains("drained=true"),
+        "{log}"
+    );
+    // A leftover Engine would die with the launchd job anyway: only the log
+    // tells an Engine the Daemon stopped from one killed after it.
+    let exits: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("Engine exited"))
+        .collect();
+    assert_eq!(exits.len(), 1, "{log}");
+    assert!(
+        exits[0].contains("requested: true") && !exits[0].contains("signal: Some(9)"),
+        "{log}"
+    );
+    assert!(!log.contains("teardown unfinished"), "{log}");
+    // One start only: no later Daemon reverted for this one.
+    assert_eq!(log.matches("earlier run reverted").count(), 1, "{log}");
 }
 
 /// V3: rejected once -> `auth_failed`, exactly one attempt.

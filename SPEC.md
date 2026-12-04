@@ -77,13 +77,13 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V35: Daemon never touches user-session secret stores (keychain, libsecret). test: `daemon_crate_graph` (CI: `cargo tree -p tunnelkeeper-daemon` contains no `tunnelkeeper-keychain`, no keychain/libsecret crate).
 - V36: Profile `server_cert_sha256` set → Engine accepts only a Gateway whose SPKI SHA-256 equals it: no CA fallback, no prefix match, no trust-on-first-use. test: `servercert_pin_spki` (L0 argv + L1 openconnect fake server: other key refused, same key with new cert accepted).
 - V37: Answer bound for an Engine control line (openvpn mgmt, openconnect stdin) holding CR, LF or NUL → refused, never written; Tunnel fails. test: `answer_line_injection` (L0; openvpn side `quoting`).
-- V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform + L1 kill -TERM; pending T41).
+- V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform + L1 kill -TERM + L2 `launchctl bootout`).
 
 ## §T — tasks
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (34: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34) → [spec/T.done.md](spec/T.done.md).
+Done rows (35: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T41) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
@@ -94,7 +94,6 @@ Done rows (34: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
 | T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
 | T40 | . | Docs: README (non-affiliation, unverified labels: GP tunnel, Forti SSL tunnel, FortiGate IKEv2), AppIndicator on Debian GNOME, keychain item removal, `routes` hint for FortiGate IPsec, dev signing identity | I.cli |
-| T41 | . | Daemon SIGTERM teardown: disconnect every Tunnel, stop Engines, revert journal, exit; then CLI `uninstall` = unregister only | V1,V23,V38,I.os |
 | T42 | . | Launcher: refused signal/kill (EPERM etc.) = error: logged loud, Engine kept as running (no exit report while it lives), stop retried; L0 test with a child the Daemon may not signal (B26) | V34,V38,I.engine |
 | T43 | . | L0 red on hosted runners (pre-T28): `child::tests::swapped_numbers_do_not_clobber` redirects a 2-digit fd in `/bin/sh` → dash (ubuntu-24.04) "Bad fd number" → run it with bash or a 1-digit fd; `launcher::tests::self_signed_engine_verifies_and_runs` needs a code-signing identity → macos-26 "no identity found" → CI creates a throwaway self-signed identity in a temp keychain, test never skips | V12,I.ci |
 | T44 | . | L2 local macOS 27: IPsec (V20, V34 charon, ESP data both ways) + openvpn-as vs L1 images on a Gateway host the Mac under test can reach: pick one (bridged Tart, Linux test box, other); start from `.planning/t44/` (IKEv2 up, VIP, routes, V20, charon crash passed vs OrbStack container; ESP data and AS not); Gateway pin reverted after kill -9 (V1; L2 fakes are local → pin skipped) | V1,V20,V34,I.ci |
@@ -139,3 +138,4 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B30 | 2026-12-03 | SAML window: hooks after first load, navigate in closure, parent-domain cookie | §C.gui,T32,V32 |
 | B31 | 2026-12-04 | SMAppService `register` right after own `unregister` → brief EPERM | §C.gui |
 | B32 | 2026-12-04 | cask `postflight_steps` `open` sandboxed → LaunchServices error, GUI not started | §C.pkg,T34 |
+| B33 | 2026-12-04 | Linux unit `KillMode=control-group` → `systemctl stop` SIGTERMs Engines with Daemon → `engine_crashed` before teardown | §C.arch,§C.test,T35,V38 |

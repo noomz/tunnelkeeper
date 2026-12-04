@@ -116,6 +116,11 @@ pub trait Engines: Send + Sync + 'static {
     /// only reusable fields, locked, in the Tunnel's secret store (V7). A
     /// `notice` gets empty values, also when it times out.
     fn answer(&self, id: &TunnelId, values: AnswerValues) -> impl Future<Output = ()> + Send;
+
+    /// Daemon stop (V38): stop every Engine process still running and
+    /// resolve once none is left. Processes already stopping keep their
+    /// grace. `false`: an adapter could not answer, its processes unknown.
+    fn drain(&self) -> impl Future<Output = bool> + Send;
 }
 
 /// The Daemon's Engines: each call goes to its Engine's adapter. Adapters
@@ -179,5 +184,14 @@ impl Engines for EngineSet {
             Some(Engine::Openconnect) => self.openconnect.answer(id, values),
             _ => self.charon.answer(id, values),
         }
+    }
+
+    async fn drain(&self) -> bool {
+        let (charon, openvpn, openconnect) = tokio::join!(
+            self.charon.drain(),
+            self.openvpn.drain(),
+            self.openconnect.drain()
+        );
+        charon && openvpn && openconnect
     }
 }

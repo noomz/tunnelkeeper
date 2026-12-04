@@ -29,14 +29,14 @@ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::net::unix::OwnedWriteHalf;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
 use tunnelkeeper_profile::Openvpn;
 use zeroize::Zeroizing;
 
 use crate::charon::dns_domains;
 use crate::engine::{EngineEvent, FailureClass, PromptRequest, Pushed, Report};
-use crate::launcher::{Exit, Handle, Redact, Spawn, Spawner};
+use crate::launcher::{Exit, Handle, Procs, Redact, Spawn, Spawner};
 use crate::tunnel::ConnectSpec;
 
 /// How long openvpn gets to dial into its management socket.
@@ -428,6 +428,7 @@ enum Cmd {
     Stop(TunnelId),
     Hold(TunnelId),
     Answer(TunnelId, AnswerValues),
+    Drain(oneshot::Sender<()>),
 }
 
 /// Handle to the openvpn2 adapter task.
@@ -454,6 +455,7 @@ impl Openvpn2 {
             proc_tx,
             proc_rx,
             sessions: BTreeMap::new(),
+            procs: Procs::default(),
             secrets: Arc::default(),
             generation: 0,
         };
@@ -480,6 +482,13 @@ impl Openvpn2 {
 
     pub fn answer(&self, id: &TunnelId, values: AnswerValues) {
         let _ = self.tx.send(Cmd::Answer(id.clone(), values));
+    }
+
+    /// Stops every openvpn process still running; resolves once none is left.
+    /// `false`: the adapter task is gone, so what it ran is unknown.
+    pub async fn drain(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Drain(tx)).is_ok() && rx.await.is_ok()
     }
 }
 
@@ -554,6 +563,7 @@ struct Actor {
     proc_tx: mpsc::UnboundedSender<FromProc>,
     proc_rx: mpsc::UnboundedReceiver<FromProc>,
     sessions: BTreeMap<TunnelId, Session>,
+    procs: Procs,
     secrets: SecretSet,
     generation: u64,
 }
@@ -733,6 +743,13 @@ impl Actor {
             Cmd::Stop(id) => self.teardown(&id),
             Cmd::Hold(id) => self.hold(&id),
             Cmd::Answer(id, values) => self.answer(&id, values).await,
+            Cmd::Drain(tx) => {
+                let done = self.procs.drain();
+                tokio::spawn(async move {
+                    done.await;
+                    let _ = tx.send(());
+                });
+            }
         }
     }
 
@@ -821,6 +838,7 @@ impl Actor {
                 return self.fail(id, FailureClass::Unclassified);
             }
         };
+        self.procs.track(&running.handle);
         // Own task: a Profile can outgrow the pipe buffer, and openvpn reads
         // the config only once it runs.
         tokio::task::spawn_blocking(move || {

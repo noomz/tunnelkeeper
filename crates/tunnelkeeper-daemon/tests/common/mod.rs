@@ -2,11 +2,12 @@
 //! Engine and a hub with one attached Client that records every event.
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tunnelkeeper_api::error::ErrorCode;
 use tunnelkeeper_api::wire::{
     AnswerValues, DaemonMsg, Engine, Event, TunnelId, TunnelInfo, TunnelState,
@@ -34,9 +35,44 @@ pub enum Call {
 pub struct FakeEngines {
     calls: Arc<Mutex<Vec<(Call, TunnelId)>>>,
     answers: Arc<Mutex<Vec<(TunnelId, AnswerValues)>>>,
+    stall_stop: Arc<AtomicBool>,
+    adapter_gone: Arc<AtomicBool>,
+    /// Held by `drain` until the test sends or drops the sender.
+    drain_gate: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// Calls made before `drain`, once it was called.
+    drained_after: Arc<Mutex<Option<usize>>>,
 }
 
 impl FakeEngines {
+    /// Every later `stop` is recorded and then never returns: an Engine
+    /// that holds up teardown.
+    pub fn stall_stop(&self) {
+        self.stall_stop.store(true, Ordering::SeqCst);
+    }
+
+    /// `drain` waits until the returned sender is used: an Engine that
+    /// has not exited yet. Keep it unused for one that never exits.
+    pub fn stall_drain(&self) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        *self.drain_gate.lock().expect("lock") = Some(rx);
+        tx
+    }
+
+    /// `drain` answers false: an adapter task that is gone.
+    pub fn adapter_gone(&self) {
+        self.adapter_gone.store(true, Ordering::SeqCst);
+    }
+
+    /// Every call so far, oldest first.
+    pub fn calls(&self) -> Vec<(Call, TunnelId)> {
+        self.calls.lock().expect("lock").clone()
+    }
+
+    /// How many calls came before `drain`; None: not drained yet.
+    pub fn drained_after(&self) -> Option<usize> {
+        *self.drained_after.lock().expect("lock")
+    }
+
     pub fn starts(&self, id: &TunnelId) -> usize {
         let calls = self.calls.lock().expect("lock");
         calls
@@ -69,6 +105,22 @@ impl Engines for FakeEngines {
             .lock()
             .expect("lock")
             .push((Call::Stop, id.clone()));
+        if self.stall_stop.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn drain(&self) -> bool {
+        let calls = self.calls.lock().expect("lock").len();
+        *self.drained_after.lock().expect("lock") = Some(calls);
+        let gate = self.drain_gate.lock().expect("lock").take();
+        if let Some(gate) = gate {
+            // A dropped sender is an Engine that never exits.
+            if gate.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+        !self.adapter_gone.load(Ordering::SeqCst)
     }
 
     async fn hold(&self, id: &TunnelId) {

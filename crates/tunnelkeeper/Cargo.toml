@@ -25,7 +25,7 @@ tunnelkeeper-import = { path = "../tunnelkeeper-import" }
 tunnelkeeper-keychain = { path = "../tunnelkeeper-keychain" }
 tunnelkeeper-platform.workspace = true
 tunnelkeeper-profile.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 zeroize = "1"
@@ -34,4 +34,4 @@ zeroize = "1"
 serde_json = "1"
 nix = { version = "0.30", default-features = false, features = ["signal", "user"] }
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "test-util", "time"] }

@@ -193,6 +193,77 @@ async fn journal_cleanup_after_kill9() {
     assert!(tunnelkeeper_l1::journal::live(&lab.daemon.dir.join("state")).is_empty());
 }
 
+/// V38: SIGTERM to the Daemon mid-Tunnel (Full: halves, pin, IPv6
+/// blackhole, DNS) tears everything down before it exits 0, without a
+/// restart: Engine stopped, routes + DNS back to baseline, journal empty.
+#[tokio::test]
+#[ignore = "L1: root"]
+async fn sigterm_teardown() {
+    let lab = fake();
+    let base = lab.state();
+    let mut d = Driver::new(&lab.daemon).await;
+    let (id, tun) = up(&lab, &mut d, FULL).await;
+    let engines = lab.daemon.pids_named("openvpn");
+    assert_eq!(engines.len(), 1, "one openvpn in the cgroup");
+    assert_eq!(
+        lab.net.route_dev("192.0.2.1").as_deref(),
+        Some(tun.as_str())
+    );
+    assert!(lab.daemon.link_dns(&lab.net, &tun).default_route);
+    assert_ne!(
+        lab.state(),
+        base,
+        "nothing applied: the test proves nothing"
+    );
+
+    let exit = lab.daemon.stop_daemon();
+
+    // Queued on the Client's stream before the Daemon closed it.
+    d.until_removed(&id, Duration::from_secs(5)).await;
+    assert!(
+        !d.states(&id).contains(&TunnelState::Failed),
+        "failed before removal: {:?}\n{}",
+        d.history,
+        lab.daemon.log()
+    );
+    assert!(
+        exit.contains("Deactivated successfully") && !exit.contains("Failed"),
+        "exit: {exit}\n{}",
+        lab.daemon.log()
+    );
+    let log = lab.daemon.log();
+    let stopped: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("run: stopped "))
+        .collect();
+    assert_eq!(stopped.len(), 1, "{log}");
+    assert!(
+        ["reverted=0", "kept=0", "drained=true"]
+            .iter()
+            .all(|f| stopped[0].contains(f)),
+        "{log}"
+    );
+    assert!(
+        engines
+            .iter()
+            .all(|p| !Path::new(&format!("/proc/{p}")).exists()),
+        "Engine outlived the Daemon"
+    );
+    assert!(lab.daemon.pids_named("openvpn").is_empty());
+    lab.until_state(&base, Duration::from_secs(5));
+    assert!(tunnelkeeper_l1::journal::live(&lab.daemon.dir.join("state")).is_empty());
+
+    // The Daemon stopped it (requested), by SIGTERM: a SIGKILL would show
+    // `signal: Some(9)` in the exit it logs.
+    let exited: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("Engine exited"))
+        .collect();
+    assert_eq!(exited.len(), 1, "{log}");
+    assert!(exited[0].contains("requested: true"), "{log}");
+    assert!(!exited[0].contains("signal: Some(9)"), "{log}");
+}
+
 /// V21: IPv4-only Full blackholes ::/0 into the tun (as two /1 halves);
 /// `ipv6_leak = "allow"` and Split leave IPv6 alone.
 #[tokio::test]

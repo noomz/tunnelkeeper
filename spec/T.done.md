@@ -38,3 +38,4 @@ Moved from SPEC.md §T; rows verbatim. Open rows stay in SPEC.md.
 | T32 | x | GUI SAML built-in window: locked-down incognito webview, WebKit hooks (GP headers / HTML comment, Forti `SVPNCOOKIE`) on macOS + Linux, `saml_server` on SAML prompt (Daemon + API), `caps:["saml"]` (user 2026-12-03: browser-first split to T46) | V32,V27,V10,I.api |
 | T33 | x | GUI macOS lifecycle: `SMAppService` register + approval guide, socket health, `/Applications` move, Install CLI symlink; `tunnelkeeper` group + user membership on macOS (B29: Daemon creates) | V28,I.os |
 | T34 | x | macOS packaging: bundle layout, inside-out signing, frozen ids, notarized `.dmg`, cask (`binary`, `uninstall`, `zap`) | V12,V29,I.pkg |
+| T41 | x | Daemon SIGTERM teardown: disconnect every Tunnel, stop Engines, revert journal, exit; then CLI `uninstall` = unregister only | V1,V23,V38,I.os |
