@@ -1,5 +1,5 @@
 //! Attaching to the Daemon, and what to tell the user when that fails
-//! (I.cli: missing group → `usermod -aG`; macOS socket unreachable → open
+//! (I.cli: missing group → `usermod -aG`, macOS `dseditgroup`; socket unreachable → open
 //! Tunnelkeeper.app).
 
 use std::path::Path;

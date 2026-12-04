@@ -4941,6 +4941,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "javascriptcore-rs",
+ "nix 0.30.1",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",

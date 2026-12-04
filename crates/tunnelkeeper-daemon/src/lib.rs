@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod engine;
 pub mod engine_hook;
 pub mod epoch;
+pub mod group;
 pub mod hub;
 pub mod journal;
 pub mod launcher;

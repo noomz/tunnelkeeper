@@ -6,6 +6,8 @@ mod agent;
 mod autostart;
 mod deeplink;
 mod form;
+#[cfg(any(target_os = "macos", test))]
+mod lifecycle;
 #[cfg(target_os = "linux")]
 mod linux_webview;
 #[cfg(target_os = "macos")]
@@ -62,6 +64,18 @@ fn main() {
             {
                 eprintln!("start at login: {e}");
             }
+            #[cfg(target_os = "macos")]
+            {
+                let lc = lifecycle::Lifecycle::new(app.path().app_data_dir().ok());
+                if lc.misplaced() {
+                    windows::open_move(app.handle());
+                } else {
+                    // SMAppService calls block: off the main thread.
+                    let h = app.handle().clone();
+                    std::thread::spawn(move || lifecycle::state(&h).start());
+                }
+                app.manage(lc);
+            }
             tray::build(app.handle(), tx.clone())?;
             let socket = std::env::var_os(SOCKET_ENV)
                 .map_or_else(|| PathBuf::from(SOCKET_PATH), PathBuf::from);
@@ -75,6 +89,9 @@ fn main() {
             windows::prompt_submit,
             windows::forget_view,
             windows::forget_confirm,
+            windows::move_confirm,
+            windows::move_quit,
+            windows::result_view,
             windows::close_window,
         ])
         .on_window_event(|window, event| {

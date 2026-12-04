@@ -1,5 +1,5 @@
 //! What to tell the user when the Daemon socket cannot be reached (I.cli,
-//! §C.pkg): missing group → `usermod -aG`; macOS Daemon down → open the app.
+//! §C.pkg): missing group → `usermod -aG` (macOS `dseditgroup -o edit -a`); macOS Daemon down → open the app.
 
 use std::io::ErrorKind;
 
@@ -77,7 +77,9 @@ pub fn hint(
     match (os, kind?) {
         (Os::MacOs, ErrorKind::PermissionDenied) => Some(match membership() {
             Membership::Missing(user) => {
-                format!("You are not in the {GROUP} group: an administrator must add {user} to it.")
+                format!(
+                    "You are not in the {GROUP} group. An administrator can add you:\n  sudo dseditgroup -o edit -a {user} -t user {GROUP}"
+                )
             }
             _ => format!("Permission denied: the socket belongs to group {GROUP}."),
         }),
@@ -129,7 +131,11 @@ mod tests {
             Membership::Missing("alice".into())
         })
         .unwrap();
-        assert!(h.contains("add alice") && !h.contains("usermod"), "{h}");
+        assert!(
+            h.contains("sudo dseditgroup -o edit -a alice -t user tunnelkeeper")
+                && !h.contains("usermod"),
+            "{h}"
+        );
     }
 
     #[test]

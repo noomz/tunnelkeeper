@@ -15,6 +15,102 @@ pub enum Link {
     Up,
     /// Socket connect failed; the hint says what to do about it.
     Down(Option<String>),
+    /// macOS: no Daemon behind the socket path; the setup guide says what to do (T33).
+    NoDaemon,
+}
+
+// ---- macOS setup guide (T33) ----
+
+/// What the menu offers while no Daemon answers on macOS. Shown only for [`Link::NoDaemon`]:
+/// health is the socket alone (V28); `SMAppService` status only picks the step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Setup {
+    /// Not run from `/Applications`: the app offers to move itself.
+    Move,
+    /// Not registered from this bundle (never, or from another path).
+    Register,
+    /// Registered; waits for the user in System Settings → Login Items.
+    Approve,
+    /// Registered from here and approved as far as macOS says, yet no socket.
+    Repair,
+    /// The last register attempt failed with this message.
+    Failed(String),
+}
+
+/// `SMAppService` daemon status, as far as the guide needs it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// `NotRegistered` or `NotFound` (a never-registered daemon reports the latter).
+    Absent,
+    Enabled,
+    RequiresApproval,
+    Unknown,
+}
+
+/// What the guide reads. Gathered by the macOS side, decided here.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    pub in_applications: bool,
+    /// The recorded register path equals this bundle.
+    pub registered_here: bool,
+    pub service: Service,
+    /// The last `register` error of this run, as (code, message).
+    pub register_error: Option<(isize, String)>,
+}
+
+/// `register` error 1 (EPERM) = the item was left disallowed in Login Items (§C.gui).
+const REGISTER_DISALLOWED: isize = 1;
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn guide(f: &Facts) -> Setup {
+    if !f.in_applications {
+        return Setup::Move;
+    }
+    match &f.register_error {
+        Some((REGISTER_DISALLOWED, _)) => return Setup::Approve,
+        Some((_, msg)) => return Setup::Failed(msg.clone()),
+        None => {}
+    }
+    match f.service {
+        Service::RequiresApproval => Setup::Approve,
+        _ if !f.registered_here => Setup::Register,
+        Service::Absent => Setup::Register,
+        Service::Enabled | Service::Unknown => Setup::Repair,
+    }
+}
+
+fn setup_rows(s: &Setup) -> Vec<Row> {
+    let text = |t: &str| Row::Text(t.into());
+    match s {
+        Setup::Move => vec![
+            text("Tunnelkeeper runs only from Applications."),
+            Row::Item("Move to Applications…".into(), Click::MoveToApplications),
+        ],
+        Setup::Register => vec![Row::Item("Set up the Daemon".into(), Click::Register)],
+        Setup::Approve => vec![
+            text("Allow Tunnelkeeper in System Settings → Login Items."),
+            Row::Item("Open Login Items…".into(), Click::OpenLoginItems),
+        ],
+        Setup::Repair => vec![
+            text("The Daemon is set up but does not answer."),
+            Row::Item("Repair (set up again)".into(), Click::Register),
+            Row::Item("Open Login Items…".into(), Click::OpenLoginItems),
+        ],
+        Setup::Failed(msg) => vec![
+            Row::Text(format!("Set up failed: {}", clean(msg))),
+            Row::Item("Try again".into(), Click::Register),
+        ],
+    }
+}
+
+/// macOS-only menu parts. Default = none (Linux).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// Asked only while the link is [`Link::NoDaemon`].
+    pub setup: Option<Setup>,
+    pub install_cli: bool,
 }
 
 // ---- icon ----
@@ -60,6 +156,11 @@ pub enum Click {
     Forget(String),
     StartAtLogin,
     Quit,
+    /// macOS setup guide (T33).
+    MoveToApplications,
+    Register,
+    OpenLoginItems,
+    InstallCli,
 }
 
 impl Click {
@@ -71,6 +172,10 @@ impl Click {
             Self::Forget(p) => format!("forget:{p}"),
             Self::StartAtLogin => "login".into(),
             Self::Quit => "quit".into(),
+            Self::MoveToApplications => "move".into(),
+            Self::Register => "register".into(),
+            Self::OpenLoginItems => "login-items".into(),
+            Self::InstallCli => "install-cli".into(),
         }
     }
 
@@ -78,6 +183,10 @@ impl Click {
         match id {
             "login" => return Some(Self::StartAtLogin),
             "quit" => return Some(Self::Quit),
+            "move" => return Some(Self::MoveToApplications),
+            "register" => return Some(Self::Register),
+            "login-items" => return Some(Self::OpenLoginItems),
+            "install-cli" => return Some(Self::InstallCli),
             _ => {}
         }
         let (kind, arg) = id.split_once(':')?;
@@ -101,7 +210,12 @@ pub enum Row {
 }
 
 /// `start_at_login`: None = the OS cannot say; the row is left out.
-pub fn menu(link: &Link, m: Option<&Mirror>, start_at_login: Option<bool>) -> Vec<Row> {
+pub fn menu(
+    link: &Link,
+    m: Option<&Mirror>,
+    start_at_login: Option<bool>,
+    extras: &Extras,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     match (link, m) {
         (Link::Up, Some(m)) => rows.extend(live_rows(m)),
@@ -113,11 +227,21 @@ pub fn menu(link: &Link, m: Option<&Mirror>, start_at_login: Option<bool>) -> Ve
                     .map(|l| Row::Text(l.trim().into())),
             );
         }
+        (Link::NoDaemon, _) => {
+            rows.push(Row::Text("Daemon not running".into()));
+            rows.extend(extras.setup.iter().flat_map(setup_rows));
+        }
         _ => rows.push(Row::Text("Connecting to the Daemon…".into())),
     }
     rows.push(Row::Separator);
     if let Some(on) = start_at_login {
         rows.push(Row::Check("Start at login".into(), on, Click::StartAtLogin));
+    }
+    if extras.install_cli {
+        rows.push(Row::Item(
+            "Install command-line tool…".into(),
+            Click::InstallCli,
+        ));
     }
     rows.push(Row::Item("Quit Tunnelkeeper".into(), Click::Quit));
     rows
@@ -248,6 +372,9 @@ pub enum Note {
     Prompt(String, PromptKind),
     /// A command this user gave was refused.
     Refused(String, String),
+    /// A command this user gave was done (T33: Install CLI, macOS only).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Done(String, String),
 }
 
 impl Note {
@@ -259,6 +386,7 @@ impl Note {
             Self::Failed(p, _) => format!("{p}: failed"),
             Self::Prompt(p, _) => format!("{p}: needs input"),
             Self::Refused(p, _) => format!("{p}: not done"),
+            Self::Done(p, _) => format!("{p}: done"),
         }
     }
 
@@ -272,7 +400,7 @@ impl Note {
             Self::Prompt(_, k) => {
                 format!("Waiting for: {}. Answer it from the menu.", prompt_name(*k))
             }
-            Self::Refused(_, why) => why.clone(),
+            Self::Refused(_, why) | Self::Done(_, why) => why.clone(),
         }
     }
 }
@@ -506,6 +634,7 @@ mod tests {
                 &Link::Up,
                 Some(&mirror(t.into_iter().collect(), vec![])),
                 Some(true),
+                &Extras::default(),
             );
             sub(&rows, "corp: ").to_vec()
         };
@@ -529,7 +658,12 @@ mod tests {
         assert!(!has(&rows, &disconnect) && !has(&rows, &connect));
         assert!(has(&rows, &Click::Forget("corp".into())));
 
-        let rows = menu(&Link::Up, Some(&mirror(vec![], vec![])), None);
+        let rows = menu(
+            &Link::Up,
+            Some(&mirror(vec![], vec![])),
+            None,
+            &Extras::default(),
+        );
         assert!(!has(
             sub(&rows, "bad: invalid"),
             &Click::Connect("bad".into())
@@ -539,6 +673,7 @@ mod tests {
             &Link::Up,
             Some(&mirror(vec![tunnel(1, "gone", S::Up)], vec![])),
             None,
+            &Extras::default(),
         );
         assert!(has(sub(&rows, "gone: up"), &disconnect));
     }
@@ -549,7 +684,12 @@ mod tests {
         t.warnings.push(Warning::DnsUnused);
         t.profile_outdated = true;
         let p = prompt(4, 1, Some(99), vec![]);
-        let rows = menu(&Link::Up, Some(&mirror(vec![t], vec![p])), None);
+        let rows = menu(
+            &Link::Up,
+            Some(&mirror(vec![t], vec![p])),
+            None,
+            &Extras::default(),
+        );
         assert!(has(&rows, &Click::Prompt("p1.4".into())));
         let texts = sub(&rows, "corp: needs input")
             .iter()
@@ -561,7 +701,12 @@ mod tests {
     fn unreachable_daemon_menu() {
         let hint =
             Some("You are not in the group. Run:\n  sudo usermod -aG tunnelkeeper al".into());
-        let rows = menu(&Link::Down(hint), Some(&mirror(vec![], vec![])), None);
+        let rows = menu(
+            &Link::Down(hint),
+            Some(&mirror(vec![], vec![])),
+            None,
+            &Extras::default(),
+        );
         assert_eq!(rows[0], Row::Text("Daemon not reachable".into()));
         assert_eq!(
             rows[2],
@@ -569,6 +714,109 @@ mod tests {
         );
         assert!(!rows.iter().any(|r| matches!(r, Row::Sub(..))));
         assert!(has(&rows, &Click::Quit));
+    }
+
+    fn facts(service: Service) -> Facts {
+        Facts {
+            in_applications: true,
+            registered_here: true,
+            service,
+            register_error: None,
+        }
+    }
+
+    /// V28: health is the socket alone. A live socket shows Profiles whatever
+    /// `SMAppService` says; a dead one shows the guide even when macOS says Enabled.
+    #[test]
+    fn health_by_socket() {
+        let m = mirror(vec![], vec![]);
+        for service in [Service::Absent, Service::RequiresApproval, Service::Unknown] {
+            let extras = Extras {
+                setup: Some(guide(&facts(service))),
+                install_cli: true,
+            };
+            let rows = menu(&Link::Up, Some(&m), None, &extras);
+            assert!(
+                !rows.contains(&Row::Text("Daemon not running".into())),
+                "{service:?}"
+            );
+            assert!(
+                matches!(rows[0], Row::Sub(..)),
+                "{service:?}: Profiles shown"
+            );
+            assert!(!has(&rows, &Click::Register) && !has(&rows, &Click::OpenLoginItems));
+        }
+        let extras = Extras {
+            setup: Some(guide(&facts(Service::Enabled))),
+            install_cli: false,
+        };
+        let rows = menu(&Link::NoDaemon, None, None, &extras);
+        assert_eq!(rows[0], Row::Text("Daemon not running".into()));
+        assert!(has(&rows, &Click::Register), "Enabled + no socket → repair");
+    }
+
+    #[test]
+    fn setup_guide_steps() {
+        let f = |g: &dyn Fn(&mut Facts)| {
+            let mut f = facts(Service::Absent);
+            g(&mut f);
+            guide(&f)
+        };
+        assert_eq!(f(&|f| f.in_applications = false), Setup::Move);
+        // Move wins over everything: register only from /Applications.
+        assert_eq!(
+            f(&|f| {
+                f.in_applications = false;
+                f.service = Service::RequiresApproval;
+            }),
+            Setup::Move
+        );
+        assert_eq!(f(&|_| {}), Setup::Register);
+        assert_eq!(
+            f(&|f| f.service = Service::RequiresApproval),
+            Setup::Approve
+        );
+        assert_eq!(
+            f(&|f| f.register_error = Some((1, "Operation not permitted".into()))),
+            Setup::Approve
+        );
+        assert_eq!(
+            f(&|f| f.register_error = Some((22, "bad".into()))),
+            Setup::Failed("bad".into())
+        );
+        // Registered from another path (bundle moved): register again.
+        assert_eq!(
+            f(&|f| {
+                f.service = Service::Enabled;
+                f.registered_here = false;
+            }),
+            Setup::Register
+        );
+        assert_eq!(f(&|f| f.service = Service::Enabled), Setup::Repair);
+        assert_eq!(f(&|f| f.service = Service::Unknown), Setup::Repair);
+    }
+
+    #[test]
+    fn setup_rows_per_step() {
+        let rows = |s: Setup| {
+            menu(
+                &Link::NoDaemon,
+                None,
+                None,
+                &Extras {
+                    setup: Some(s),
+                    install_cli: true,
+                },
+            )
+        };
+        assert!(has(&rows(Setup::Move), &Click::MoveToApplications));
+        assert!(has(&rows(Setup::Approve), &Click::OpenLoginItems));
+        assert!(has(&rows(Setup::Register), &Click::Register));
+        assert!(has(&rows(Setup::Failed("x".into())), &Click::Register));
+        assert!(has(&rows(Setup::Move), &Click::InstallCli));
+        // Linux: no guide, no CLI item.
+        let linux = menu(&Link::Down(None), None, Some(true), &Extras::default());
+        assert!(!has(&linux, &Click::InstallCli) && !has(&linux, &Click::Register));
     }
 
     #[test]
@@ -580,6 +828,10 @@ mod tests {
             Click::Forget("x".into()),
             Click::StartAtLogin,
             Click::Quit,
+            Click::MoveToApplications,
+            Click::Register,
+            Click::OpenLoginItems,
+            Click::InstallCli,
         ] {
             assert_eq!(Click::parse(&c.id()), Some(c));
         }

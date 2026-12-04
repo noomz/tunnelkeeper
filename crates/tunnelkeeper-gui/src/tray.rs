@@ -11,6 +11,8 @@ use tunnelkeeper_api::Mirror;
 use tunnelkeeper_api::wire::PromptId;
 
 use crate::agent::{Cmd, Ui};
+#[cfg(target_os = "macos")]
+use crate::lifecycle;
 use crate::model::{self, Click, Icon, Link, Note, Row};
 use crate::{autostart, windows};
 
@@ -79,6 +81,49 @@ fn click(app: &AppHandle, tx: &mpsc::UnboundedSender<Cmd>, c: Click) {
         Click::Forget(p) => windows::open_forget(app, &p),
         Click::StartAtLogin => toggle_login(app),
         Click::Quit => app.exit(0),
+        Click::MoveToApplications => windows::open_move(app),
+        #[cfg(target_os = "macos")]
+        Click::Register => setup(app, |app| lifecycle::state(app).register()),
+        #[cfg(target_os = "macos")]
+        Click::OpenLoginItems => tunnelkeeper_platform::macos_service::open_login_items_settings(),
+        #[cfg(target_os = "macos")]
+        Click::InstallCli => setup(app, |app| {
+            let note = lifecycle::install_cli(&lifecycle::state(app));
+            tell(app, &note);
+        }),
+        // The menu offers these on macOS only.
+        #[cfg(not(target_os = "macos"))]
+        Click::Register | Click::OpenLoginItems | Click::InstallCli => {}
+    }
+}
+
+/// Runs a setup step off the main thread (SMAppService and admin prompts block), then redraws.
+#[cfg(target_os = "macos")]
+fn setup(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        f(&app);
+        let last = lock(&app.state::<State>().last).clone();
+        if let Some((link, m)) = last {
+            show(&app, &link, m.as_ref(), true);
+        }
+    });
+}
+
+/// macOS menu parts: the guide while no Daemon answers (V28: asked only then), Install CLI.
+fn extras(app: &AppHandle, link: &Link) -> model::Extras {
+    #[cfg(target_os = "macos")]
+    {
+        let lc = lifecycle::state(app);
+        model::Extras {
+            setup: (*link == Link::NoDaemon).then(|| model::guide(&lc.facts())),
+            install_cli: lc.bundle().is_some(),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, link);
+        model::Extras::default()
     }
 }
 
@@ -106,7 +151,7 @@ fn toggle_login(app: &AppHandle) {
 fn show(app: &AppHandle, link: &Link, m: Option<&Mirror>, force: bool) {
     let state = app.state::<State>();
     let icon = model::icon(link, m);
-    let rows = model::menu(link, m, *lock(&state.login));
+    let rows = model::menu(link, m, *lock(&state.login), &extras(app, link));
     let mut shown = lock(&state.shown);
     if !force && shown.as_ref() == Some(&(icon, rows.clone())) {
         return;
@@ -186,6 +231,21 @@ fn notify(app: &AppHandle, n: &Note) {
     tauri::async_runtime::spawn(async move {
         if let Err(e) = app.state::<Notifier>().notify(&title, &body).await {
             eprintln!("notification: {e}");
+        }
+    });
+}
+
+/// The result of a click: a notification, or a small window when macOS will not post one
+/// (notifications turned off for the app), so the click never looks like it did nothing (T33).
+#[cfg(target_os = "macos")]
+fn tell(app: &AppHandle, n: &Note) {
+    let (app, title, body) = (app.clone(), n.title(), n.body());
+    let (t, b) = (title.clone(), body.clone());
+    tunnelkeeper_platform::macos_notify::notify_then("result", &title, &body, move |r| match r {
+        Ok(()) => eprintln!("notification: posted"),
+        Err(e) => {
+            eprintln!("notification: {e}; showing a window");
+            windows::open_result(&app, t.clone(), b.clone());
         }
     });
 }

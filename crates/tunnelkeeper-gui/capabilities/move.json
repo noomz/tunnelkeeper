@@ -1,0 +1,11 @@
+{
+  "identifier": "move",
+  "description": "The Move to Applications window (T33).",
+  "windows": [
+    "move-*"
+  ],
+  "permissions": [
+    "allow-move-confirm",
+    "allow-move-quit"
+  ]
+}

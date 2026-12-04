@@ -18,6 +18,8 @@ pub struct Windows {
     /// Window label → what it is about.
     prompts: Mutex<BTreeMap<String, PromptId>>,
     forgets: Mutex<BTreeMap<String, String>>,
+    /// Result windows (T33): label → (title, text), for when a notification cannot be posted.
+    results: Mutex<BTreeMap<String, (String, String)>>,
 }
 
 impl Windows {
@@ -26,6 +28,7 @@ impl Windows {
             tx,
             prompts: Mutex::default(),
             forgets: Mutex::default(),
+            results: Mutex::default(),
         }
     }
 }
@@ -130,6 +133,15 @@ pub fn close_prompt(app: &AppHandle, id: &PromptId) {
     }
 }
 
+/// "Move to Applications" (T33): one window at a time.
+pub fn open_move(app: &AppHandle) {
+    let open_now = app.webview_windows().keys().any(|l| l.starts_with("move-"));
+    if open_now {
+        return;
+    }
+    open(app, label("move"), "move.html");
+}
+
 pub fn open_forget(app: &AppHandle, profile: &str) {
     let l = label("forget");
     lock(&app.state::<Windows>().forgets).insert(l.clone(), profile.to_owned());
@@ -141,6 +153,15 @@ pub fn closed(app: &AppHandle, label: &str) {
     let st = app.state::<Windows>();
     lock(&st.prompts).remove(label);
     lock(&st.forgets).remove(label);
+    lock(&st.results).remove(label);
+}
+
+/// Shows the result of something the user clicked, when no notification can carry it (T33).
+#[cfg(target_os = "macos")]
+pub fn open_result(app: &AppHandle, title: String, text: String) {
+    let l = label("result");
+    lock(&app.state::<Windows>().results).insert(l.clone(), (title, text));
+    open(app, l, "result.html");
 }
 
 fn prompt_of(w: &WebviewWindow, st: &Windows) -> Option<PromptId> {
@@ -192,6 +213,38 @@ pub async fn forget_confirm(
     Ok(rx.await.unwrap_or_else(|_| Err("Not done.".into())))
 }
 
+/// Copies the app to /Applications and quits; the copy starts once this process is gone.
+#[tauri::command]
+pub async fn move_confirm(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::lifecycle::move_to_applications(&crate::lifecycle::state(&app2)).map(drop)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("macOS only".into())
+    }
+}
+
+/// The app runs only from /Applications (§C.gui): declining the move quits.
+#[tauri::command]
+pub fn move_quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+pub fn result_view(window: WebviewWindow, st: State<'_, Windows>) -> Option<(String, String)> {
+    lock(&st.results).get(window.label()).cloned()
+}
+
 #[tauri::command]
 pub fn close_window(window: WebviewWindow) {
     let _ = window.destroy();
@@ -220,9 +273,10 @@ mod tests {
         assert!(super::label("saml").starts_with("saml-"));
     }
 
-    /// Only the two window kinds get commands, and only their own; no core or plugin permission.
+    /// Only the prompt, forget, move and result windows get commands, and only their own; no core or
+    /// plugin permission.
     #[test]
-    fn commands_are_granted_to_prompt_and_forget_windows_only() {
+    fn commands_are_granted_to_own_windows_only() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
         let mut got = BTreeMap::new();
         for f in std::fs::read_dir(dir).unwrap() {
@@ -239,6 +293,14 @@ mod tests {
             (
                 r#"["forget-*"]"#.to_owned(),
                 r#"["allow-forget-view","allow-forget-confirm","allow-close-window"]"#.to_owned(),
+            ),
+            (
+                r#"["move-*"]"#.to_owned(),
+                r#"["allow-move-confirm","allow-move-quit"]"#.to_owned(),
+            ),
+            (
+                r#"["result-*"]"#.to_owned(),
+                r#"["allow-result-view","allow-close-window"]"#.to_owned(),
             ),
         ]);
         assert_eq!(got, want);

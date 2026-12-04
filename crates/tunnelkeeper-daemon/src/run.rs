@@ -58,7 +58,7 @@ impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Epoch(e) => e.fmt(f),
-            Self::NoGroup(g) => write!(f, "group {g:?} does not exist; the package creates it"),
+            Self::NoGroup(g) => write!(f, "group {g:?} does not exist and could not be created"),
             Self::Journal(e) => write!(f, "state journal: {e}"),
             Self::Profiles(e) => write!(f, "profile store: {e}"),
             Self::Watch(e) => write!(f, "profile store watch: {e}"),
@@ -71,6 +71,11 @@ impl std::error::Error for RunError {}
 
 /// Runs until the process is killed. Errors only during start.
 pub async fn run(config: Config) -> Result<(), RunError> {
+    // macOS: nothing else creates the group (B29); a failure ends in NoGroup below.
+    #[cfg(target_os = "macos")]
+    if let Err(e) = crate::group::ensure(&config.group) {
+        tracing::error!(group = %config.group, "socket group: {e}");
+    }
     let gid = match Group::from_name(&config.group) {
         Ok(Some(g)) => g.gid.as_raw(),
         Ok(None) => return Err(RunError::NoGroup(config.group)),
