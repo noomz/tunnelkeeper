@@ -6,6 +6,9 @@ fn main() {
         "prompt_submit",
         "forget_view",
         "forget_confirm",
+        "move_confirm",
+        "move_quit",
+        "result_view",
         "close_window",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))

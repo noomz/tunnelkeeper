@@ -18,6 +18,8 @@ mod macos;
 pub use macos::{MacOs, open_utun};
 
 #[cfg(target_os = "macos")]
+pub mod macos_bundle;
+#[cfg(target_os = "macos")]
 pub mod macos_notify;
 #[cfg(target_os = "macos")]
 pub mod macos_service;

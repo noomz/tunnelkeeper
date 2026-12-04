@@ -6,6 +6,7 @@
 //! the user only when this GUI's own connect raised it; any other prompt waits for a submit.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
@@ -237,7 +238,16 @@ impl<U: Ui> Agent<U> {
             ClientError::Connect(io) => Some(io.kind()),
             _ => None,
         };
-        self.link = Link::Down(hint(Os::current(), kind, membership));
+        // macOS: no Daemon behind the path → the GUI's own setup guide, not the CLI's "open the app".
+        let missing = matches!(
+            kind,
+            Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+        );
+        self.link = if Os::current() == Os::MacOs && missing {
+            Link::NoDaemon
+        } else {
+            Link::Down(hint(Os::current(), kind, membership))
+        };
         self.ui.render(&self.link, m);
     }
 

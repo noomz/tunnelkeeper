@@ -433,7 +433,13 @@ async fn unreachable_daemon_shows_down() {
     let stores: Stores = Arc::new(|| None);
     tokio::spawn(Agent::new(dir.path().join("none.sock"), ui, stores, tx.clone()).run(rx));
     for _ in 0..500 {
-        if matches!(*link.lock().unwrap(), Some(Link::Down(Some(_)))) {
+        // No socket file: macOS shows the setup guide (T33), Linux the CLI hint.
+        let down = match &*link.lock().unwrap() {
+            Some(Link::NoDaemon) => cfg!(target_os = "macos"),
+            Some(Link::Down(Some(_))) => !cfg!(target_os = "macos"),
+            _ => false,
+        };
+        if down {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

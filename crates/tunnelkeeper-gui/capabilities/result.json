@@ -1,0 +1,11 @@
+{
+  "identifier": "result",
+  "description": "Result windows: what a clicked action did, when no notification can say it (T33).",
+  "windows": [
+    "result-*"
+  ],
+  "permissions": [
+    "allow-result-view",
+    "allow-close-window"
+  ]
+}
