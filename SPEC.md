@@ -88,6 +88,7 @@ Done rows (34: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | id | status | task | cites |
 |---|---|---|---|
 | T35 | . | Linux packaging: `.deb` split, hardened systemd unit, group postinst, prerm/purge, xdg autostart, signed apt repo, AUR `-bin` | I.pkg,I.os |
+| T47 | . | Design pass before first release: app icon set (`.icns`, Linux PNGs) + tray template icons, styled dmg window (background, size, icon positions, Applications arrow) in `build.sh`, all GUI windows (prompt, Move, Forget, result, SAML, approval guide) light + dark; mockups → user OK → code; screenshot checklist | I.pkg,I.os |
 | T36 | . | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check | V8,V29,I.pkg |
 | T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
 | T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
