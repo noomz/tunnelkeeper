@@ -1,0 +1,8 @@
+# §C.lang — implementation
+
+Part of SPEC.md §C (index there).
+- Rust stable, `tokio`. One binary `tunnelkeeper`: `daemon run` = launchd/systemd entry; other subcommands = CLI Client, API only, never in-process.
+- Native OS APIs (PF_ROUTE socket, SCDynamicStore, utun socket; netlink via `rtnetlink`, resolved via `zbus`). Shelling out (`route`, `scutil`, `ip`, `resolvectl`) only as documented fallback.
+- Cargo workspace: `tunnelkeeper` (bin: thin dispatch, Daemon + CLI), `tunnelkeeper-daemon` (lib: Daemon logic, one Engine-adapter module per Engine), `tunnelkeeper-api` (wire types + client), `tunnelkeeper-platform` (OS layer incl. macOS code-signature check + child fd mapping, only crate with `unsafe` besides `tunnelkeeper-keychain/src/macos/`, V10), `tunnelkeeper-profile` (TOML schema + validation; Daemon + Clients), `tunnelkeeper-import` (foreign-format parsers; Clients only), `tunnelkeeper-keychain` (keychain/libsecret; Clients only), `tunnelkeeper-gui`. `tunnelkeeper-daemon` never depends on `tunnelkeeper-import` or `tunnelkeeper-keychain` (V14, V35). Crate names final (created by T1). Departs from ticket 15.9 "one shared crate does both": validation shared, parsing of foreign formats split out so the Daemon's dependency graph proves it parses none. Finer splits → build.
+- MSRV 1.89: `time` ≥ 0.3.47 + `plist` ≥ 1.10 (RUSTSEC-2026-0009/0194/0195); zbus 6 (T19: Daemon resolved D-Bus; zbus 5 sub-crates unmaintained, RUSTSEC-2026-0370..0372) needs 1.89.
+- Hooks are subcommands of the signed binary: `tunnelkeeper engine-hook …` (openconnect `--script`; forwards env over private fd, changes nothing), `tunnelkeeper hip-report` (fixed GP HIP report). No shell scripts shipped.
