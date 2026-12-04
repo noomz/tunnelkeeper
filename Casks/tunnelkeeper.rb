@@ -24,8 +24,8 @@ cask "tunnelkeeper" do
   # Upgrades run this too (Homebrew skips only signal on upgrade). Homebrew then reopens the GUI it quit,
   # which registers the new Daemon from /Applications (§C.gui). Install steps run sandboxed, where
   # LaunchServices is unreachable (B32), so the cask cannot start the GUI itself: see caveats.
-  # Disconnects every Tunnel (routes + DNS reverted), then unregisters the Daemon. Keeps Profiles,
-  # keychain items and the tunnelkeeper group.
+  # Unregisters the Daemon; it tears every Tunnel down as it stops (routes + DNS reverted) and the
+  # script waits for that. Keeps Profiles, keychain items and the tunnelkeeper group.
   uninstall quit:   "space.noomz.tunnelkeeper",
             script: {
               executable: "#{appdir}/Tunnelkeeper.app/Contents/MacOS/tunnelkeeper",

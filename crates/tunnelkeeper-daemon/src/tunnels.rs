@@ -6,7 +6,9 @@
 //! closed (`prompt_closed` published) before its Tunnel's next event.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use std::net::IpAddr;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -24,7 +26,7 @@ use tunnelkeeper_platform::{
 use crate::admission::{self, Refusal, Shape};
 use crate::engine::{self, EngineEvent, Engines, FailureClass, PromptRequest, Report};
 use crate::hub::Hub;
-use crate::journal::{Entry, Journal, JournalError};
+use crate::journal::{Cleanup, Entry, Journal, JournalError};
 use crate::prompts::{self, Broker};
 use crate::secrets::{Reuse, Secrets};
 use crate::tunnel::{Action, ConnectSpec, Ctx, Input, Plan, Tunnel, outside_policy};
@@ -49,8 +51,23 @@ enum Due {
     Prompt(PromptId),
 }
 
+/// Outcome of [`Tunnels::shutdown`].
+#[derive(Debug)]
+pub struct Shutdown {
+    /// Tunnels whose teardown had not finished at the deadline.
+    pub left: Vec<TunnelId>,
+    /// Every Engine process exited before the deadline, as every adapter
+    /// confirmed.
+    pub drained: bool,
+    /// The final `revert_all`; `Err`: the journal could not be rewritten.
+    pub cleanup: io::Result<Cleanup>,
+}
+
 struct State {
     journal: Journal,
+    /// Daemon stop began: `connect` is refused; reports, timers and network
+    /// changes are ignored, so nothing is applied again.
+    stopping: bool,
     slots: BTreeMap<TunnelId, Slot>,
     next: u64,
     network_up: bool,
@@ -105,6 +122,7 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
             hub,
             state: Mutex::new(State {
                 journal,
+                stopping: false,
                 slots: BTreeMap::new(),
                 next: 0,
                 network_up,
@@ -173,6 +191,11 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
     pub async fn connect(&self, spec: ConnectSpec, conn: u64) -> Result<TunnelId, ApiError> {
         let mut guard = self.state.lock().await;
         let st = &mut *guard;
+        if st.stopping {
+            let mut e = ApiError::new(ErrorCode::DaemonStopping);
+            e.detail = Some("the Daemon is stopping".into());
+            return Err(e);
+        }
         let same = st
             .slots
             .values()
@@ -276,6 +299,54 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         Ok(())
     }
 
+    /// Daemon stop (V38): refuse `connect`, disconnect every Tunnel as
+    /// `disconnect` does (Engine stopped, plan and tun reverted,
+    /// `tunnel_removed`), then wait for every Engine process to exit, both
+    /// within `deadline`. After that, unbounded on purpose because it must
+    /// always be tried: take the lock and revert whatever the journal still
+    /// holds, also when the deadline passed first.
+    pub async fn shutdown(&self, deadline: Duration) -> Shutdown {
+        let teardown = async {
+            {
+                let mut guard = self.state.lock().await;
+                let st = &mut *guard;
+                st.stopping = true;
+                let ids: Vec<TunnelId> = st.slots.keys().cloned().collect();
+                for id in &ids {
+                    self.cancel_prompt(st, id);
+                    self.drive(st, id, Input::Disconnect).await;
+                }
+            }
+            // Lock released: Engine exits may take the whole grace.
+            self.engines.drain().await
+        };
+        let drained = match tokio::time::timeout(deadline, teardown).await {
+            Ok(true) => true,
+            Ok(false) => {
+                tracing::warn!("an Engine adapter is gone; its processes are unknown");
+                false
+            }
+            Err(_) => {
+                tracing::warn!(
+                    ?deadline,
+                    "teardown passed its deadline; reverting from the journal"
+                );
+                false
+            }
+        };
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
+        // Again: the deadline may have passed before the first lock.
+        st.stopping = true;
+        let left = st.slots.keys().cloned().collect();
+        let cleanup = st.journal.revert_all(&self.platform).await;
+        Shutdown {
+            left,
+            drained,
+            cleanup,
+        }
+    }
+
     /// `answer` from `conn`: the first valid answer wins, closes the prompt
     /// for every Client and goes to the Engine; later ones get
     /// `prompt_closed` (V25). An invalid one leaves the prompt open. Its
@@ -310,6 +381,9 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
     async fn prompt_due(&self, id: &PromptId) {
         let mut guard = self.state.lock().await;
         let st = &mut *guard;
+        if st.stopping {
+            return;
+        }
         let Some(open) = st.broker.close(id) else {
             return;
         };
@@ -387,6 +461,9 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
     pub async fn report(&self, report: Report) {
         let mut guard = self.state.lock().await;
         let st = &mut *guard;
+        if st.stopping {
+            return;
+        }
         match report {
             Report::Tunnel { id, event } => {
                 if !st.slots.contains_key(&id) {
@@ -465,6 +542,9 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
         let up = uplink.is_some();
         let mut guard = self.state.lock().await;
         let st = &mut *guard;
+        if st.stopping {
+            return;
+        }
         st.network_up = up;
         if let Some(uplink) = &uplink {
             self.move_pins(st, uplink).await;
@@ -519,6 +599,9 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
 
     async fn input(&self, id: &TunnelId, input: Input) {
         let mut guard = self.state.lock().await;
+        if guard.stopping {
+            return;
+        }
         self.drive(&mut guard, id, input).await;
     }
 

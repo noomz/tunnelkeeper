@@ -26,14 +26,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ipnet::{IpNet, Ipv4Subnets, Ipv6Subnets};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
 use tunnelkeeper_profile::{Ike, IkeMode, Ipsec};
 use zeroize::Zeroizing;
 
 use crate::engine::{EngineEvent, FailureClass, PromptRequest, Pushed, Report};
-use crate::launcher::{Exit, Handle, Redact, Spawn, Spawner};
+use crate::launcher::{Exit, Handle, Procs, Redact, Spawn, Spawner};
 use crate::tunnel::ConnectSpec;
 use crate::vici::{Client, Events, Message};
 
@@ -321,6 +321,7 @@ enum Cmd {
     Start(TunnelId, Box<ConnectSpec>),
     Stop(TunnelId),
     Answer(TunnelId, AnswerValues),
+    Drain(oneshot::Sender<()>),
 }
 
 /// Handle to the charon adapter task.
@@ -344,6 +345,7 @@ impl Charon {
             reports,
             rx,
             proc: None,
+            procs: Procs::default(),
             events: None,
             sessions: BTreeMap::new(),
             secrets: Arc::default(),
@@ -365,6 +367,13 @@ impl Charon {
 
     pub fn answer(&self, id: &TunnelId, values: AnswerValues) {
         let _ = self.tx.send(Cmd::Answer(id.clone(), values));
+    }
+
+    /// Stops every charon process still running; resolves once none is left.
+    /// `false`: the adapter task is gone, so what it ran is unknown.
+    pub async fn drain(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Drain(tx)).is_ok() && rx.await.is_ok()
     }
 }
 
@@ -421,6 +430,7 @@ struct Actor {
     reports: mpsc::UnboundedSender<Report>,
     rx: mpsc::UnboundedReceiver<Cmd>,
     proc: Option<Proc>,
+    procs: Procs,
     events: Option<Events>,
     sessions: BTreeMap<TunnelId, Session>,
     secrets: SecretSet,
@@ -517,6 +527,17 @@ impl Actor {
             Cmd::Start(id, spec) => self.start(id, *spec).await,
             Cmd::Stop(id) => self.stop(&id).await,
             Cmd::Answer(id, values) => self.answer(&id, values).await,
+            Cmd::Drain(tx) => {
+                // Asked to stop: its exit is no crash.
+                if let Some(p) = self.proc.as_mut() {
+                    p.stopping = true;
+                }
+                let done = self.procs.drain();
+                tokio::spawn(async move {
+                    done.await;
+                    let _ = tx.send(());
+                });
+            }
         }
     }
 
@@ -737,6 +758,7 @@ impl Actor {
         let mut spawn = Spawn::new(Vec::new(), redact);
         spawn.env = vec![(OsString::from("STRONGSWAN_CONF"), conf.into_os_string())];
         let running = self.spawner.spawn(Engine::Charon, spawn)?;
+        self.procs.track(&running.handle);
         let handle = running.handle;
         let deadline = tokio::time::Instant::now() + self.config.vici_wait;
         let (client, events) = loop {

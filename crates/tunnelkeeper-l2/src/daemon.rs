@@ -162,6 +162,17 @@ impl Daemon {
         self.wait_up();
     }
 
+    /// Stops the job as an uninstall does: `bootout` sends SIGTERM and removes
+    /// the job, so KeepAlive cannot restart it and a next start's journal
+    /// revert (V1) cannot stand in for the stopped Daemon's own teardown.
+    /// Returns once the process is gone.
+    pub fn bootout_and_wait_exit(&self) {
+        run("launchctl", &["bootout", &target()]);
+        eventually("Daemon process gone", Duration::from_secs(25), || {
+            self.pid().is_none()
+        });
+    }
+
     /// V5: every file under [`OWNED`] holding one of `needles`, and every
     /// file in [`TEMP`] written since the Daemon started.
     pub fn secrets_on_disk(&self, needles: &[&str]) -> Vec<(PathBuf, String)> {
@@ -195,8 +206,9 @@ impl Drop for Daemon {
         eventually("launchd job gone", Duration::from_secs(20), || {
             self.pid().is_none()
         });
-        // A test may end with a Tunnel up: SIGTERM does not tear down (T41) and
-        // the journal goes with the dirs, so its DNS keys go here.
+        // The Daemon tears its Tunnels down on SIGTERM (V38), but a test that
+        // failed, or a Daemon that missed its deadline, leaves DNS keys behind
+        // and the journal goes with the dirs; the next start would refuse them.
         host::remove_services();
         for p in OWNED {
             let _ = fs::remove_dir_all(p);

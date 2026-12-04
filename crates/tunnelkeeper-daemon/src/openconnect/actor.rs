@@ -22,7 +22,7 @@ use std::time::Duration;
 use nix::sys::signal::Signal;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tunnelkeeper_api::wire::{AnswerValues, Engine, TunnelId};
 use zeroize::Zeroizing;
 
@@ -32,7 +32,7 @@ use super::codec::{
 };
 use crate::engine::{EngineEvent, FailureClass, Pushed, Report};
 use crate::engine_hook;
-use crate::launcher::{self, Exit, Handle, Line, Redact, RunAs, Spawn, Spawner, Stream};
+use crate::launcher::{self, Exit, Handle, Line, Procs, Redact, RunAs, Spawn, Spawner, Stream};
 use crate::openvpn::{is_pem, next_line};
 use crate::tunnel::ConnectSpec;
 
@@ -84,6 +84,7 @@ enum Cmd {
     Stop(TunnelId),
     Hold(TunnelId),
     Answer(TunnelId, AnswerValues),
+    Drain(oneshot::Sender<()>),
 }
 
 /// Handle to the openconnect adapter task.
@@ -110,6 +111,7 @@ impl Openconnect {
             proc_tx,
             proc_rx,
             sessions: BTreeMap::new(),
+            procs: Procs::default(),
             secrets: Arc::default(),
             generation: 0,
         };
@@ -137,6 +139,13 @@ impl Openconnect {
 
     pub fn answer(&self, id: &TunnelId, values: AnswerValues) {
         let _ = self.tx.send(Cmd::Answer(id.clone(), values));
+    }
+
+    /// Stops every openconnect (login and tunnel) process still running; resolves once none is left.
+    /// `false`: the adapter task is gone, so what it ran is unknown.
+    pub async fn drain(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Drain(tx)).is_ok() && rx.await.is_ok()
     }
 }
 
@@ -254,6 +263,7 @@ struct Actor {
     proc_tx: mpsc::UnboundedSender<FromProc>,
     proc_rx: mpsc::UnboundedReceiver<FromProc>,
     sessions: BTreeMap<TunnelId, Session>,
+    procs: Procs,
     secrets: SecretSet,
     generation: u64,
 }
@@ -384,6 +394,13 @@ impl Actor {
             Cmd::Stop(id) => self.teardown(&id),
             Cmd::Hold(id) => self.hold(&id),
             Cmd::Answer(id, values) => self.answer(&id, values).await,
+            Cmd::Drain(tx) => {
+                let done = self.procs.drain();
+                tokio::spawn(async move {
+                    done.await;
+                    let _ = tx.send(());
+                });
+            }
         }
     }
 
@@ -647,6 +664,7 @@ impl Actor {
                 return self.fail(id, FailureClass::Unclassified);
             }
         };
+        self.procs.track(&running.handle);
         let generation = self.generation;
         self.generation += 1;
         forward(
@@ -736,6 +754,7 @@ impl Actor {
                 return self.fail(id, FailureClass::Unclassified);
             }
         };
+        self.procs.track(&running.handle);
         let generation = self.generation;
         self.generation += 1;
         // Cookie on stdin, then EOF.

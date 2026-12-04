@@ -6,8 +6,9 @@
 //! - `<id>-resolved`: `systemd-resolved` on that bus (production DNS path,
 //!   never the host's resolver);
 //! - `<id>-daemon`: the Daemon with its fixed paths bound to the private
-//!   dir, §C.arch hardening, `KillMode=control-group` (Engines die with the
-//!   Daemon's cgroup, as under the real unit).
+//!   dir, §C.arch hardening, `KillMode=mixed` (SIGTERM to the Daemon only, so the
+//!   Daemon stops its Engines itself (V38); a Daemon that dies without that
+//!   takes the rest of the cgroup with SIGKILL).
 //!
 //! Everything the Daemon writes lands under [`Daemon::dir`] (V5 scan).
 
@@ -228,7 +229,7 @@ impl Daemon {
             ),
             format!("CapabilityBoundingSet={CAPS}"),
             "NoNewPrivileges=yes".into(),
-            "KillMode=control-group".into(),
+            "KillMode=mixed".into(),
             "Type=exec".into(),
             format!("StandardOutput=append:{}", log.display()),
             format!("StandardError=append:{}", log.display()),
@@ -315,6 +316,31 @@ impl Daemon {
             Duration::from_secs(15),
             || !unit_active(&unit),
         );
+    }
+
+    /// `systemctl stop` of the Daemon unit only (resolved and the bus stay for
+    /// the asserts), as production stops it (V38); returns systemd's verdict
+    /// lines from the journal.
+    /// `--collect` also drops a failed unit, so `show` would read
+    /// `success` / 0 for any exit; only the journal keeps the real result.
+    pub fn stop_daemon(&self) -> String {
+        let unit = self.unit("daemon");
+        run("systemctl", &["stop", &unit]);
+        let verdict = || {
+            run("journalctl", &["-u", &unit, "--no-pager", "-o", "cat"])
+                .lines()
+                .filter(|l| {
+                    l.contains("Deactivated successfully") || l.contains("Failed with result")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        eventually(
+            "daemon unit ended after stop",
+            Duration::from_secs(20),
+            || !verdict().is_empty(),
+        );
+        verdict()
     }
 
     /// Starts the Daemon unit again (same dirs, same netns).

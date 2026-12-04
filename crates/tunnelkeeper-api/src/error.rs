@@ -64,10 +64,12 @@ pub enum ErrorCode {
     /// An IPsec Tunnel cannot share charon's one credential set with the
     /// live ones: every IPsec Tunnel needs its own `remote_id` (§C.arch T23).
     EngineBusy,
+    /// The Daemon is stopping: it tears every Tunnel down and takes no new one.
+    DaemonStopping,
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::UnsupportedVersion,
         Self::ProfileBusy,
         Self::FullTunnelActive,
@@ -86,6 +88,7 @@ impl ErrorCode {
         Self::TooManyClients,
         Self::StoreFailed,
         Self::EngineBusy,
+        Self::DaemonStopping,
     ];
 
     /// Wire name.
@@ -109,6 +112,7 @@ impl ErrorCode {
             Self::TooManyClients => "too_many_clients",
             Self::StoreFailed => "store_failed",
             Self::EngineBusy => "engine_busy",
+            Self::DaemonStopping => "daemon_stopping",
         }
     }
 }

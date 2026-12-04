@@ -4,7 +4,7 @@
 //!   transient systemd service ([`Daemon`]): `NetworkNamespacePath=`, its
 //!   fixed paths bound to a private per-test dir, no system bus (DNS takes
 //!   the resolv.conf path on a private `/etc/resolv.conf`), the §C.arch
-//!   unit hardening, `KillMode=control-group`;
+//!   unit hardening, `KillMode=mixed`;
 //! - a Gateway fake in a container ([`Fake`]) whose netns is joined to the
 //!   client netns by a veth ([`Lab`]).
 //!

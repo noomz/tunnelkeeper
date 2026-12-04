@@ -671,7 +671,8 @@ impl Spawner for Launcher {
     }
 }
 
-/// A running Engine. Dropping every [`Handle`] stops it.
+/// A running Engine. Dropping every [`Handle`] stops it; an adapter's
+/// [`Procs`] holds a clone until the exit, so there only a stop request does.
 pub struct Running {
     pub pid: u32,
     pub stdin: Option<ChildStdin>,
@@ -711,6 +712,10 @@ impl Handle {
         self.exited().await
     }
 
+    fn has_exited(&self) -> bool {
+        self.exit.borrow().is_some()
+    }
+
     /// Waits for the exit; output has reached EOF by then.
     pub async fn exited(&self) -> Exit {
         let mut exit = self.exit.clone();
@@ -718,6 +723,35 @@ impl Handle {
             Ok(e) => e.expect("waited for Some"),
             // Supervisor gone without a report: cannot happen; treat as crash.
             Err(_) => Exit::new(None, false),
+        }
+    }
+}
+
+/// Every Engine process an adapter started, until it exits: what Daemon
+/// stop waits for (V38). Its [`Handle`] clones keep a process from being
+/// stopped by handle drop; adapters stop theirs by request.
+#[derive(Default)]
+pub struct Procs(Vec<Handle>);
+
+impl Procs {
+    pub fn track(&mut self, handle: &Handle) {
+        self.0.retain(|h| !h.has_exited());
+        self.0.push(handle.clone());
+    }
+
+    /// Stops every tracked process and resolves once all have exited. One
+    /// already stopping keeps its grace: the supervisor acts on the first
+    /// stop request only.
+    pub fn drain(&mut self) -> impl Future<Output = ()> + Send + 'static {
+        self.0.retain(|h| !h.has_exited());
+        let handles = self.0.clone();
+        for h in &handles {
+            h.request_stop();
+        }
+        async move {
+            for h in handles {
+                h.exited().await;
+            }
         }
     }
 }
@@ -1245,6 +1279,38 @@ codesign -f -s "$H" --keychain "$W/tk.keychain" -i space.noomz.tunnelkeeper.engi
         assert_eq!(exit.signal, Some(libc_sig::KILL));
         assert!(exit.requested);
         assert!(start.elapsed() >= Duration::from_millis(300));
+    }
+
+    /// V38 (launcher half): drain resolves only once every process exited,
+    /// SIGKILL after grace included; a process already stopping keeps the
+    /// grace its first stop started. Grace 3 s, first stop 2.5 s before the
+    /// drain: kept = done at ~3 s, restarted = ~5.5 s; the bound sits between.
+    #[tokio::test]
+    async fn procs_drain_waits_for_every_exit() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stubborn = run("trap '' TERM; echo ready; exec sleep 30", |s| {
+            s.lines = Some(tx);
+            s.grace = Duration::from_secs(3);
+        });
+        assert_eq!(rx.recv().await.unwrap().text, "ready");
+        let plain = run("exec sleep 30", |_| {});
+        let mut procs = Procs::default();
+        procs.track(&stubborn.handle);
+        procs.track(&plain.handle);
+        let start = Instant::now();
+        stubborn.handle.request_stop();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        procs.drain().await;
+        let took = start.elapsed();
+        assert!(took >= Duration::from_secs(3), "grace kept: {took:?}");
+        assert!(
+            took < Duration::from_millis(4250),
+            "grace not restarted: {took:?}"
+        );
+        let (s, p) = (stubborn.handle.exited().await, plain.handle.exited().await);
+        assert_eq!((s.signal, s.requested), (Some(libc_sig::KILL), true));
+        assert_eq!((p.signal, p.requested), (Some(libc_sig::TERM), true));
+        procs.drain().await;
     }
 
     #[tokio::test]
