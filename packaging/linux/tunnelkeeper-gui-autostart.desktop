@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tunnelkeeper
+TryExec=tunnelkeeper-gui
+Exec=tunnelkeeper-gui
+Icon=tunnelkeeper-gui
+Terminal=false
+NoDisplay=true

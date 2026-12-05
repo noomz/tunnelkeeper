@@ -39,3 +39,4 @@ Moved from SPEC.md §T; rows verbatim. Open rows stay in SPEC.md.
 | T33 | x | GUI macOS lifecycle: `SMAppService` register + approval guide, socket health, `/Applications` move, Install CLI symlink; `tunnelkeeper` group + user membership on macOS (B29: Daemon creates) | V28,I.os |
 | T34 | x | macOS packaging: bundle layout, inside-out signing, frozen ids, notarized `.dmg`, cask (`binary`, `uninstall`, `zap`) | V12,V29,I.pkg |
 | T41 | x | Daemon SIGTERM teardown: disconnect every Tunnel, stop Engines, revert journal, exit; then CLI `uninstall` = unregister only | V1,V23,V38,I.os |
+| T35 | x | Linux packaging: `.deb` split, hardened systemd unit, group postinst, prerm/purge, xdg autostart, signed apt repo, AUR `-bin` | I.pkg,I.os |

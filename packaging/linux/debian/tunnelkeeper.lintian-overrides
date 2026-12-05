@@ -1,0 +1,8 @@
+# lintian overrides for tunnelkeeper (installed by packaging/linux/build.sh). Each override: one-line reason above it.
+# Engines are built once from pinned sources with their dependencies static and pinned by sha256 in the Daemon (V12, §C.pkg).
+tunnelkeeper: embedded-library * [usr/libexec/tunnelkeeper/*]
+# systemctl is only the fallback when deb-systemd-helper/-invoke are missing, guarded by /run/systemd/system.
+tunnelkeeper: maintainer-script-calls-systemctl [postinst:*]
+tunnelkeeper: maintainer-script-calls-systemctl [prerm:*]
+# No man page yet; 'tunnelkeeper --help' documents the CLI.
+tunnelkeeper: no-manual-page [usr/bin/tunnelkeeper]

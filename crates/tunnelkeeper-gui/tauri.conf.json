@@ -32,11 +32,6 @@
       "icons/icon.icns",
       "icons/icon.png"
     ],
-    "linux": {
-      "deb": {
-        "desktopTemplate": "linux/main.desktop"
-      }
-    },
     "macOS": {
       "minimumSystemVersion": "26.0",
       "files": {

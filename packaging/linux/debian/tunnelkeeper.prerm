@@ -1,0 +1,57 @@
+#!/bin/sh
+# Debian prerm for tunnelkeeper. Stop = SIGTERM to the Daemon, which tears down every Tunnel and Engine
+# itself (V38). Remove does not disable (as dh_installsystemd): the enable links and deb-systemd-helper's
+# state stay, so installing again re-enables the unit unless the admin had disabled it.
+# A stop that did not end the Daemon (unit still active: e.g. policy-rc.d refused it) or whose result is not
+# 'success' (the Daemon exits non-zero when journal entries are kept or Engines did not drain) leaves
+# TEARDOWN_MARKER; postrm purge then keeps the state dir (journal, resolv.conf backup).
+# TK_SYSTEMD_DIR: test hook, see postinst.
+set -e
+
+UNIT=tunnelkeeper.service
+SYSTEMD_DIR=${TK_SYSTEMD_DIR:-/run/systemd/system}
+MARKER=/var/lib/tunnelkeeper/teardown-incomplete
+
+case "$1" in
+remove | upgrade | deconfigure)
+    if [ -d "$SYSTEMD_DIR" ]; then
+        was_active=no
+        if systemctl --quiet is-active "$UNIT" 2>/dev/null; then was_active=yes; fi
+        if command -v deb-systemd-invoke >/dev/null 2>&1; then
+            deb-systemd-invoke stop "$UNIT" || true
+        else
+            systemctl stop "$UNIT" || true
+        fi
+        result=$(systemctl show -p Result --value "$UNIT" 2>/dev/null || true)
+        if systemctl --quiet is-active "$UNIT" 2>/dev/null; then
+            {
+                echo "tunnelkeeper: WARNING: the Daemon is still running (its stop did not run); its routes and DNS"
+                echo "tunnelkeeper: WARNING: settings stay until it stops. Stop it: systemctl stop $UNIT"
+            } >&2
+            { : >"$MARKER"; } 2>/dev/null || true
+        elif [ "$result" != success ]; then
+            if [ "$was_active" = yes ]; then
+                what="did not stop cleanly (unit result: ${result:-unknown})"
+            else
+                what="was not running; its last run ended with result ${result:-unknown}"
+            fi
+            {
+                echo "tunnelkeeper: WARNING: the Daemon $what."
+                echo "tunnelkeeper: WARNING: routes or DNS settings of a Tunnel may remain. The state journal in"
+                echo "tunnelkeeper: WARNING: /var/lib/tunnelkeeper is kept; see: journalctl -u $UNIT"
+            } >&2
+            { : >"$MARKER"; } 2>/dev/null || true
+        elif [ "$was_active" = yes ]; then
+            # Only a stop that really ran clears the marker.
+            rm -f "$MARKER" || true
+        fi
+    fi
+    ;;
+failed-upgrade) ;;
+*)
+    echo "prerm called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

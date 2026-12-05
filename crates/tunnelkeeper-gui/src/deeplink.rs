@@ -100,20 +100,33 @@ mod tests {
         assert_eq!(classify("no-scheme"), Received::Other);
     }
 
-    /// Without %u the launcher need not pass the URL; Tauri's default deb template omits it.
+    /// Without %u the launcher need not pass the URL (B2); the autostart entry must not carry one.
     #[test]
-    fn linux_desktop_template_passes_url() {
-        let t = include_str!("../linux/main.desktop");
+    fn linux_desktop_entries() {
+        let main = include_str!("../../../packaging/linux/tunnelkeeper-gui.desktop");
+        let exec = main.lines().find_map(|l| l.strip_prefix("Exec=")).unwrap();
+        assert!(exec.ends_with(" %u"), "Exec must end in ' %u': {exec}");
+        let mime = main
+            .lines()
+            .find_map(|l| l.strip_prefix("MimeType="))
+            .unwrap();
         assert!(
-            t.lines().any(|l| l == "Exec={{exec}} %u"),
-            "Exec line must end in %u"
+            mime.split(';')
+                .any(|m| m == "x-scheme-handler/globalprotectcallback")
         );
-        assert!(t.contains("{{#if mime_type}}\nMimeType={{mime_type}}\n{{/if}}"));
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        let auto = include_str!("../../../packaging/linux/tunnelkeeper-gui-autostart.desktop");
+        assert!(!auto.contains("%u") && !auto.contains("%U"));
+        assert!(auto.lines().any(|l| l.starts_with("Exec=")));
+        // A conffile: it outlives 'apt remove tunnelkeeper-gui'; TryExec stops a login running a missing binary.
+        assert!(
+            auto.lines().any(|l| l == "TryExec=tunnelkeeper-gui"),
+            "autostart entry lacks TryExec=tunnelkeeper-gui"
+        );
+        // Installed as the path the GUI's start-at-login switch looks for.
         assert_eq!(
-            conf["bundle"]["linux"]["deb"]["desktopTemplate"],
-            "linux/main.desktop"
+            crate::autostart::xdg::SYSTEM,
+            "/etc/xdg/autostart/tunnelkeeper-gui.desktop"
         );
     }
 

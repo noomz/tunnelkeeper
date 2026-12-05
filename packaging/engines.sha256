@@ -1,0 +1,13 @@
+# Pinned sha256 of each Engine bundle release tarball engines-<hash>.tar.gz (SPEC §C.pkg, V12), one
+# 'sha256sum -c' style line each: '<hex>  engines-<hash>.tar.gz'. packaging/linux/build.sh and
+# packaging/macos/build.sh (packaging/engines-fetch.sh) refuse a downloaded or cached tarball that does
+# not match the line for its id, and a bundle id with no line. Kept outside engines/ on purpose:
+# engines/hash.sh hashes engines/**, so a pin in there would change the id it names.
+# Add a line: packaging/engines-pin.sh engines-<hash> (downloads the release tarball, appends the line
+# only when its sha256, the release's .sha256 asset and GitHub's asset digest agree), then commit.
+# Changing engines/** takes two steps, because the release exists only after the merge:
+#   1. merge the PR that changes engines/** (its lint only warns that the pin is missing; the package
+#      jobs fail until step 2);
+#   2. the engines workflow publishes engines-<hash> on main; run packaging/engines-pin.sh engines-<hash>
+#      and commit the pin.
+d346c0e8044d113e01c36dd0ad80b44d651f2e1bda955e16987cace58518ab7d  engines-c939833fb1fa0f4e.tar.gz

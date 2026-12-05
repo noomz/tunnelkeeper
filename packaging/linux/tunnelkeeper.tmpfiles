@@ -1,0 +1,5 @@
+# Installed as /usr/lib/tmpfiles.d/tunnelkeeper.conf. The unit's ReadWritePaths entry -/run/resolvconf
+# is bound only if the directory exists when the unit starts; openresolv creates it on its first call,
+# which may come later, and resolvconf -a then fails with EROFS. Same line as Debian resolvconf's own
+# tmpfiles.d entry (an identical line is not a conflict). Kept equal to the unit by the unit_file L0 test.
+d /run/resolvconf 0755 root root -
