@@ -1,5 +1,6 @@
 //! DNS per link (§C.arch T19). systemd-resolved over D-Bus when it runs;
-//! without it a Full tunnel falls back to resolvconf, then to writing
+//! without it a Full tunnel falls back to resolvconf (never systemd's
+//! resolvectl link of that name), then to writing
 //! `/etc/resolv.conf` in place (only when no one else owns it). Split DNS
 //! needs resolved: the fallbacks have no per-domain routing.
 
@@ -203,7 +204,22 @@ pub(crate) async fn clear(paths: &Paths, iface: &str, ifindex: Option<u32>) -> R
 }
 
 fn resolvconf() -> Option<PathBuf> {
-    RESOLVCONF.iter().map(PathBuf::from).find(|p| p.exists())
+    first_resolvconf(&RESOLVCONF.map(Path::new))
+}
+
+/// systemd's `resolvconf` is a link to `resolvectl`, which only talks to
+/// resolved: here resolved does not run (resolved installed but stopped),
+/// so it is no resolvconf.
+fn first_resolvconf(candidates: &[&Path]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .filter(|p| p.exists())
+        .find(|p| {
+            fs::canonicalize(p)
+                .map(|c| c.file_name() != Some("resolvectl".as_ref()))
+                .unwrap_or(false)
+        })
+        .map(|p| p.to_path_buf())
 }
 
 fn record(iface: &str) -> String {
@@ -457,6 +473,26 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn resolvconf_skips_systemds_resolvectl_link() {
+        let dir = scratch("shim");
+        let resolvectl = dir.join("resolvectl");
+        fs::write(&resolvectl, "").unwrap();
+        let shim = dir.join("shim-resolvconf");
+        std::os::unix::fs::symlink(&resolvectl, &shim).unwrap();
+        let real = dir.join("resolvconf");
+        fs::write(&real, "").unwrap();
+        let missing = dir.join("missing");
+
+        assert_eq!(first_resolvconf(&[&missing, &shim]), None);
+        assert_eq!(first_resolvconf(&[&shim, &real]), Some(real.clone()));
+        // openresolv / Debian resolvconf behind a usrmerge link still count.
+        let link = dir.join("sbin-resolvconf");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(first_resolvconf(&[&link]), Some(link.clone()));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

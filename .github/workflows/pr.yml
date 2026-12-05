@@ -34,6 +34,10 @@ jobs:
         run: ci/invariant_xref.sh
       - name: invariant_xref_test
         run: ci/invariant_xref_test.sh
+      - name: engines_pin_test
+        env:
+          GH_TOKEN: ${{ github.token }} # no pin line yet: looks up whether release engines-<hash> exists
+        run: ci/engines_pin_test.sh
 
   deny:
     runs-on: ubuntu-24.04
@@ -144,6 +148,8 @@ jobs:
           tool: tauri-cli@2.12.5
       - name: identifier_freeze_check_test
         run: ci/identifier_freeze_check_test.sh
+      - name: engines_pin_test
+        run: ci/engines_pin_test.sh
       - id: engines
         run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
@@ -154,6 +160,50 @@ jobs:
         run: TK_NO_TIMESTAMP=1 ci/l2/sign.sh "$RUNNER_TEMP/kc" --run packaging/macos/build.sh
       - name: identifier_freeze_check
         run: ci/identifier_freeze_check.sh target/release/macos/Tunnelkeeper.app
+
+  # T35: packaging/linux/build.sh (split .debs + tarball, Engines from the release bundle), then
+  # ci/linux_package_test.sh installs them from a throwaway signed apt repo under the runner's systemd:
+  # unit sandbox as systemd applies it, a Full Tunnel against the L1 openvpn fake, V12 on a tampered
+  # Engine, stop / remove / purge / upgrade with a Tunnel up.
+  linux_package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: tauri linux deps
+        run: ci/tauri_linux_deps.sh
+      - name: tool deps
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends lintian dpkg-dev desktop-file-utils gnupg xz-utils jq
+      - id: engines
+        run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-engines
+          key: engines-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      - name: linux_maintscripts_test
+        run: ci/linux_maintscripts_test.sh
+      - name: linux_apt_repo_test
+        run: ci/linux_apt_repo_test.sh
+      - name: package
+        env:
+          GH_TOKEN: ${{ github.token }} # gh release download of the Engine bundle
+        run: packaging/linux/build.sh "$(dpkg --print-architecture)"
+      - name: linux_package_test
+        run: sudo ci/linux_package_test.sh target/release/linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages-${{ runner.arch }}
+          path: |
+            target/release/linux/*.deb
+            target/release/linux/*.tar.gz
+          if-no-files-found: error
 
   # T2 spike: does hosted macos-26 give root utun + PF_ROUTE + SCDynamicStore?
   # Pass -> L2 runs here. Fail -> L2 for macOS 26 moves to a local Tart VM (§C.test).

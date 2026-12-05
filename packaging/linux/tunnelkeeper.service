@@ -1,0 +1,47 @@
+[Unit]
+Description=Tunnelkeeper Daemon
+Documentation=https://github.com/noomz/tunnelkeeper
+After=network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/tunnelkeeper daemon run
+Restart=on-failure
+# Stop = SIGTERM to the Daemon only; it stops its Engines itself (V38), the
+# rest of the cgroup is SIGKILLed once it exited (B33).
+KillMode=mixed
+# Daemon teardown deadline is 10 s (SHUTDOWN_DEADLINE, crates/tunnelkeeper-daemon/src/run.rs).
+TimeoutStopSec=30
+SyslogIdentifier=tunnelkeeper
+
+# Runs as root; capabilities cut to what the Daemon and its Engines need
+# (B26). Keep equal to tunnelkeeper_l1::sandbox::CAPS (checked by the
+# unit_file L0 test).
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_CHOWN CAP_KILL
+NoNewPrivileges=yes
+ProtectSystem=strict
+# State dir + Profile store + the DNS fallbacks without systemd-resolved:
+# resolvconf keeps its records + lock in /run/resolvconf (Debian resolvconf,
+# openresolv; openresolv also rewrites /etc/resolv.conf in place), else the
+# Daemon writes resolv.conf in place, only when the file exists and nobody
+# else owns it. B3: strict once blocked Profile store writes. No ProtectKernelTunables (B9: the Daemon writes
+# /proc/sys/net/ipv6/conf/<tun>/disable_ipv6). No PrivateDevices: needs
+# /dev/net/tun.
+# /run/resolvconf exists before the unit starts: packaged tmpfiles.d/tunnelkeeper.conf, applied at boot by
+# systemd-tmpfiles-setup.service (Before=sysinit.target; default dependencies put this unit after
+# sysinit.target) and at install time by the postinst / pacman's tmpfiles hook.
+ReadWritePaths=/var/lib/tunnelkeeper /etc/tunnelkeeper/profiles -/etc/resolv.conf -/run/resolvconf
+# strict makes /tmp read-only; openvpn refuses to start without a writable
+# --tmp-dir (default /tmp). A private /tmp, as the L1 sandbox binds one.
+PrivateTmp=yes
+StateDirectory=tunnelkeeper
+StateDirectoryMode=0700
+# Creates /etc/tunnelkeeper/profiles before ReadWritePaths needs it.
+ConfigurationDirectory=tunnelkeeper/profiles
+ConfigurationDirectoryMode=0700
+# strict makes /run read-only; the Daemon sets group tunnelkeeper itself.
+RuntimeDirectory=tunnelkeeper
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

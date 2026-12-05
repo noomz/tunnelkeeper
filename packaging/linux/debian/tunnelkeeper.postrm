@@ -1,0 +1,51 @@
+#!/bin/sh
+# Debian postrm for tunnelkeeper. Purge removes the Profile store and the state dir (§C.pkg). The system
+# group 'tunnelkeeper' is kept on remove and purge (Debian policy: do not delete system users/groups on
+# purge, their id may still own files elsewhere). When prerm's stop left TEARDOWN_MARKER (Tunnel teardown
+# incomplete), purge keeps /var/lib/tunnelkeeper: its journal and resolv.conf backup are the only record of
+# what to revert. TK_SYSTEMD_DIR: test hook, see postinst.
+set -e
+
+UNIT=tunnelkeeper.service
+SYSTEMD_DIR=${TK_SYSTEMD_DIR:-/run/systemd/system}
+MARKER=/var/lib/tunnelkeeper/teardown-incomplete
+
+case "$1" in
+remove)
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper mask "$UNIT" >/dev/null || true
+    fi
+    ;;
+purge)
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper purge "$UNIT" >/dev/null || true
+        deb-systemd-helper unmask "$UNIT" >/dev/null || true
+    fi
+    if [ -e "$MARKER" ]; then
+        rm -rf /etc/tunnelkeeper
+        {
+            echo "tunnelkeeper: WARNING: the last Daemon stop did not finish its Tunnel teardown, so"
+            echo "tunnelkeeper: WARNING: /var/lib/tunnelkeeper (state journal, resolv.conf backup) is kept."
+            echo "tunnelkeeper: WARNING: Install tunnelkeeper again and start the Daemon: it reverts the"
+            echo "tunnelkeeper: WARNING: leftover routes and DNS at start. Then purge again."
+        } >&2
+    else
+        rm -rf /etc/tunnelkeeper /var/lib/tunnelkeeper
+    fi
+    ;;
+upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) ;;
+*)
+    echo "postrm called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+case "$1" in
+remove | purge)
+    if [ -d "$SYSTEMD_DIR" ]; then
+        systemctl --system daemon-reload || true
+    fi
+    ;;
+esac
+
+exit 0

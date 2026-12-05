@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tunnelkeeper
+Comment=VPN tunnel manager
+Exec=tunnelkeeper-gui %u
+Icon=tunnelkeeper-gui
+Terminal=false
+Categories=Network;
+Keywords=VPN;OpenVPN;OpenConnect;GlobalProtect;IPsec;tunnel;
+MimeType=x-scheme-handler/globalprotectcallback;
+StartupWMClass=tunnelkeeper-gui

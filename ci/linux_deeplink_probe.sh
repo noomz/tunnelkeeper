@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # T5 spike (Linux): the desktop hands `globalprotectcallback:` URLs to tunnelkeeper-gui (I.os, §C.gui GP SAML).
-# Checks: the .deb desktop entry carries MimeType x-scheme-handler/globalprotectcallback and Exec %u,
+# Checks: the .deb desktop entry (packaging/linux/tunnelkeeper-gui.desktop) carries MimeType x-scheme-handler/globalprotectcallback and Exec %u,
 # xdg-mime resolves the scheme to it, xdg-open cold-launches the GUI and delivers the URL, a second URL
 # reaches the running GUI via single-instance (second process exits), a real-looking callback is
 # recorded by length only.
+#   ci/linux_deeplink_probe.sh [tunnelkeeper-gui_<v>_<arch>.deb]
+# The desktop entry comes from the GUI .deb built by packaging/linux/build.sh (default: the one
+# tunnelkeeper-gui_*.deb in ${TK_OUT:-target/release/linux}); its Exec is pointed at a local release build.
 # Run as the logged-in user inside the graphical session (WAYLAND_DISPLAY or DISPLAY, session D-Bus).
 # Over SSH: eval "$(systemctl --user show-environment | sed -n 's/^\(WAYLAND_DISPLAY\|DISPLAY\|XDG_RUNTIME_DIR\|DBUS_SESSION_BUS_ADDRESS\|XDG_DATA_DIRS\|XDG_CURRENT_DESKTOP\)=/export &/p')"
 # Installs the entry under ~/.local/share/applications for the run; restores the previous default after.
@@ -43,15 +46,24 @@ nonce() { od -An -tx1 -N8 /dev/urandom | tr -d ' \n'; }
 [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || fail "no graphical session (WAYLAND_DISPLAY/DISPLAY unset)"
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "no session D-Bus (single-instance hand-off needs it)"
 
-step "build + deb bundle"
+if [ $# -ge 1 ]; then
+  deb=$1
+else
+  debs=("${TK_OUT:-$root/target/release/linux}"/tunnelkeeper-gui_*.deb)
+  [ "${#debs[@]}" = 1 ] && [ -f "${debs[0]}" ] || fail "want exactly one tunnelkeeper-gui_*.deb in ${TK_OUT:-$root/target/release/linux} (run packaging/linux/build.sh, or pass the .deb)"
+  deb=${debs[0]}
+fi
+[ -f "$deb" ] || fail "no such .deb: $deb"
+deb=$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb")
+
+step "build"
 cargo build --release --locked --manifest-path "$root/Cargo.toml" -p tunnelkeeper-gui --features tauri/custom-protocol
-(cd "$root/crates/tunnelkeeper-gui" && cargo tauri bundle --bundles deb)
-deb=$(ls -t "$root"/target/release/bundle/deb/*.deb | head -1)
 
 step "desktop entry in $(basename "$deb")"
 x=$(mktemp -d)
 (cd "$x" && ar x "$deb" && tar -xf data.tar.*)
-desk=$(ls "$x"/usr/share/applications/*.desktop)
+desk=$x/usr/share/applications/tunnelkeeper-gui.desktop
+[ -f "$desk" ] || fail "$(basename "$deb") has no usr/share/applications/tunnelkeeper-gui.desktop"
 cat "$desk"
 grep -qE "^MimeType=(.*;)?$mime(;|$)" "$desk" || fail "MimeType lacks $mime"
 grep -qE '^Exec=.* %[uU]$' "$desk" || fail "Exec has no %u: URL would not be passed"

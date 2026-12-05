@@ -1,0 +1,3 @@
+# lintian overrides for tunnelkeeper-gui (installed by packaging/linux/build.sh). Each override: one-line reason above it.
+# Desktop tray app started from the menu or autostart, not from a shell; no man page.
+tunnelkeeper-gui: no-manual-page [usr/bin/tunnelkeeper-gui]

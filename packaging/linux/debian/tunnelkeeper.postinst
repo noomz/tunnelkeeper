@@ -1,0 +1,62 @@
+#!/bin/sh
+# Debian postinst for tunnelkeeper. Idempotent. Guard: [ -d /run/systemd/system ] so an install in a
+# container without systemd does not fail. TK_SYSTEMD_DIR only exists so ci/linux_maintscripts_test.sh
+# can point the guard at a temp dir.
+set -e
+
+UNIT=tunnelkeeper.service
+SYSTEMD_DIR=${TK_SYSTEMD_DIR:-/run/systemd/system}
+
+case "$1" in
+configure | abort-upgrade | abort-remove | abort-deconfigure)
+    if [ "$1" = configure ]; then
+        # Socket group (§C.arch Paths). No user is added: the admin does that (usermod -aG tunnelkeeper <user>).
+        if ! getent group tunnelkeeper >/dev/null 2>&1; then
+            if command -v addgroup >/dev/null 2>&1; then
+                addgroup --system tunnelkeeper
+            else
+                groupadd -r tunnelkeeper
+            fi
+        fi
+    fi
+
+    # Unit state as dh_installsystemd snippets: was-enabled is true while no state file exists (first
+    # install), so a fresh install enables; an upgrade, a reinstall after remove and an abort-* keep the
+    # admin's choice (prerm never disables).
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper unmask "$UNIT" >/dev/null || true
+        if deb-systemd-helper --quiet was-enabled "$UNIT"; then
+            deb-systemd-helper enable "$UNIT" >/dev/null || true
+        else
+            deb-systemd-helper update-state "$UNIT" >/dev/null || true
+        fi
+    elif [ "$1" = configure ] && [ -z "$2" ] && [ -d "$SYSTEMD_DIR" ]; then
+        systemctl enable "$UNIT" || true
+    fi
+
+    if [ -d "$SYSTEMD_DIR" ]; then
+        # /run/resolvconf (tmpfiles.d/tunnelkeeper.conf) before the start: the unit binds it writable
+        # only if it exists then. At boot systemd-tmpfiles-setup.service creates it.
+        if command -v systemd-tmpfiles >/dev/null 2>&1; then
+            systemd-tmpfiles --create tunnelkeeper.conf || true
+        fi
+        systemctl --system daemon-reload || true
+        # Start, not restart: prerm stopped the old Daemon (it tears down with its own Engines; its
+        # embedded Engine hashes do not match new files), also before an abort-*. A disabled unit stays
+        # stopped. Every Tunnel was dropped (§C.arch).
+        if systemctl --quiet is-enabled "$UNIT" 2>/dev/null; then
+            if command -v deb-systemd-invoke >/dev/null 2>&1; then
+                deb-systemd-invoke start "$UNIT" || true
+            else
+                systemctl start "$UNIT" || true
+            fi
+        fi
+    fi
+    ;;
+*)
+    echo "postinst called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

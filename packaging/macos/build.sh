@@ -2,7 +2,8 @@
 # macOS release packaging (SPEC §C.pkg, T34): Tunnelkeeper.app with the bundled Engines, signed
 # inside-out, in a .dmg; notarized + stapled (app first, then dmg) when a notarytool profile is set.
 # Run as a user on an arm64 Mac (Engines are arm64 only). Never rebuilds Engines: they come from the
-# named bundle release engines-<hash> (§C.pkg), checked against its sha256 and SHA256SUMS.
+# named bundle release engines-<hash> (§C.pkg), checked against the sha256 pinned in
+# packaging/engines.sha256 and its SHA256SUMS.
 #
 #   packaging/macos/build.sh
 #
@@ -13,15 +14,25 @@
 #   TK_NO_TIMESTAMP=1  sign with --timestamp=none (offline / self-signed CI).
 #   TK_NOTARY_PROFILE  notarytool keychain profile (xcrun notarytool store-credentials <name>).
 #                      Unset → dmg built but not notarized, said on the last line.
-#   TK_ENGINES         Engines dir holding openvpn, openconnect, charon (default: release bundle,
-#                      cached in TK_ENGINES_CACHE, default ~/.cache/tunnelkeeper-engines).
+#   TK_ENGINES_CACHE   Engine bundle cache (default ~/.cache/tunnelkeeper-engines): the release
+#                      tarball, checked against packaging/engines.sha256 on every run.
+#   TK_ENGINES         Engines dir holding openvpn, openconnect, charon instead of the pinned release
+#                      bundle: dev builds only, needs TK_DEV_ENGINES=1; the last line then says
+#                      NOT FOR RELEASE.
+#   TK_DEV_ENGINES=1   dev build: dmg named Tunnelkeeper-<version>-arm64-dev.dmg (packaging/macos/cask.sh
+#                      refuses it); refused together with TK_NOTARY_PROFILE (a dev build is never notarized).
 #   TK_OUT             output dir (default target/release/macos).
-# Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64.dmg
+# Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64[-dev].dmg
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 log() { printf '== package: %s\n' "$*" >&2; }
 die() { printf 'package: FAIL. %s\n' "$*" >&2; exit 1; }
 
+dev=
+if [ "${TK_DEV_ENGINES:-}" = 1 ]; then
+  [ -z "${TK_NOTARY_PROFILE:-}" ] || die "TK_DEV_ENGINES=1 with TK_NOTARY_PROFILE: a dev build is never notarized (unset one)"
+  dev=-dev
+fi
 : "${TK_SIGN_IDENTITY:?set TK_SIGN_IDENTITY to a codesign identity}"
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs an arm64 Mac"
 # tauri.conf.json bundle.macOS.files names ../../target/release/tunnelkeeper.
@@ -36,24 +47,17 @@ kc=()
 [ -n "${TK_SIGN_KEYCHAIN:-}" ] && kc=(--keychain "$TK_SIGN_KEYCHAIN")
 sign() { codesign -f -s "$TK_SIGN_IDENTITY" ${kc[@]+"${kc[@]}"} "$ts" "$@"; }
 
-# Release bundle engines-<hash> → cache; tarball sha256, then the bundle's own SHA256SUMS.
+# shellcheck source=packaging/engines-fetch.sh
+. "$repo/packaging/engines-fetch.sh"
+# Release bundle engines-<hash>, tarball pinned in packaging/engines.sha256, then its SHA256SUMS
+# (engines-fetch.sh). TK_ENGINES (dev only) is already the Engines dir.
 engines() {
-  [ -z "${TK_ENGINES:-}" ] || { echo "$TK_ENGINES"; return; }
-  local id dir
-  id=engines-$("$repo/engines/hash.sh")
-  dir=${TK_ENGINES_CACHE:-$HOME/.cache/tunnelkeeper-engines}/$id
-  if [ ! -f "$dir/ok" ]; then
-    rm -rf "$dir"; mkdir -p "$dir"
-    log "fetch $id"
-    gh release download "$id" --dir "$dir" -R "${GITHUB_REPOSITORY:-noomz/tunnelkeeper}" \
-      || die "no release $id (engines/** changed? run the engines workflow)"
-    (cd "$dir" && shasum -a 256 -c "$id.tar.gz.sha256" >&2 && tar xzf "$id.tar.gz") \
-      || die "$id tarball checksum"
-    (cd "$dir/$id" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "$id SHA256SUMS"
-    touch "$dir/ok"
-  fi
-  echo "$dir/$id/bin/$platform"
+  local dir
+  dir=$(engines_bundle "$repo/packaging/engines.sha256") || exit 1 # no errexit inside $(engines)
+  if [ -n "${TK_ENGINES:-}" ]; then echo "$dir"; else echo "$dir/bin/$platform"; fi
 }
+nfr=
+[ -z "${TK_ENGINES:-}" ] || nfr="; Engines from TK_ENGINES, unpinned: NOT FOR RELEASE"
 
 leaf() { # sha256 of the leaf certificate codesign recorded on $1
   local d sum
@@ -106,7 +110,7 @@ version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$built
 
 rm -rf "$out"; mkdir -p "$out"
 app=$out/Tunnelkeeper.app
-dmg=$out/Tunnelkeeper-$version-arm64.dmg
+dmg=$out/Tunnelkeeper-$version-arm64$dev.dmg
 ditto "$built" "$app"
 
 log "Engines → Contents/Helpers"
@@ -160,7 +164,7 @@ if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
   xcrun stapler validate "$dmg"
   spctl -a -vv -t exec "$app"
   spctl -a -vv -t open --context context:primary-signature "$dmg"
-  echo "package: ok, notarized: $dmg"
+  echo "package: ok, notarized: $dmg$nfr"
 else
-  echo "package: ok, NOT notarized (TK_NOTARY_PROFILE unset): $dmg"
+  echo "package: ok, NOT notarized (TK_NOTARY_PROFILE unset): $dmg$nfr"
 fi

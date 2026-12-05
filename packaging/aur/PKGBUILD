@@ -1,0 +1,110 @@
+# Maintainer: noomz
+#
+# Release tarball layout assumed (packaging/linux/build.sh must produce it): each tunnelkeeper-<v>-linux-<arch>.tar.gz
+# unpacks to ONE root dir tunnelkeeper-<v>-linux-<arch>/ (arch = amd64 | arm64) holding the final filesystem layout:
+#   usr/bin/tunnelkeeper  usr/bin/tunnelkeeper-gui
+#   usr/libexec/tunnelkeeper/{openvpn,openconnect,charon}
+#   usr/lib/systemd/system/tunnelkeeper.service
+#   usr/lib/tmpfiles.d/tunnelkeeper.conf
+#   usr/lib/NetworkManager/conf.d/90-tunnelkeeper-unmanaged.conf
+#   usr/share/applications/tunnelkeeper-gui.desktop  etc/xdg/autostart/tunnelkeeper-gui.desktop
+#   usr/share/icons/hicolor/<size>/apps/tunnelkeeper-gui.png
+#   usr/share/licenses/tunnelkeeper/*
+# Nothing is built here. pkgver and sha256sums are stamped at release by packaging/aur/stamp.sh; until
+# then every sha256sums entry is UNSTAMPED, which no file matches, so makepkg fails closed.
+
+pkgbase=tunnelkeeper-bin
+pkgname=(tunnelkeeper-bin tunnelkeeper-gui-bin)
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='VPN client: privileged Daemon, CLI and bundled Engines (OpenVPN, OpenConnect, strongSwan)'
+arch=(x86_64 aarch64)
+url='https://github.com/noomz/tunnelkeeper'
+# Ours, then the bundled Engines and their static dependencies, as THIRD-PARTY-LICENSES.engines of the
+# Engine bundle names them (openssl, zlib, lz4, lzo, libxml2, libcap-ng, openvpn, openconnect, strongswan);
+# recheck when the bundle changes.
+license=('MIT OR Apache-2.0' 'Apache-2.0' 'Zlib' 'BSD-2-Clause' 'GPL-2.0-or-later' 'MIT' 'LGPL-2.1-or-later'
+  'GPL-2.0-only WITH openvpn-openssl-exception' 'LGPL-2.1-only')
+# V12: the Daemon embeds the sha256 of each Engine and checks the installed file against it.
+# Stripping (or splitting debug info) would change the bytes.
+options=(!strip !debug)
+source=(tunnelkeeper.sysusers)
+source_x86_64=("tunnelkeeper-${pkgver}-linux-amd64.tar.gz::https://github.com/noomz/tunnelkeeper/releases/download/v${pkgver}/tunnelkeeper-${pkgver}-linux-amd64.tar.gz")
+source_aarch64=("tunnelkeeper-${pkgver}-linux-arm64.tar.gz::https://github.com/noomz/tunnelkeeper/releases/download/v${pkgver}/tunnelkeeper-${pkgver}-linux-arm64.tar.gz")
+sha256sums=('UNSTAMPED')
+sha256sums_x86_64=('UNSTAMPED')
+sha256sums_aarch64=('UNSTAMPED')
+
+_root() {
+  case $CARCH in
+    x86_64) echo "$srcdir/tunnelkeeper-${pkgver}-linux-amd64" ;;
+    aarch64) echo "$srcdir/tunnelkeeper-${pkgver}-linux-arm64" ;;
+  esac
+}
+
+_licenses() { # <root> [name...]: those files of usr/share/licenses/tunnelkeeper (default: all)
+  local dir=$1/usr/share/licenses/tunnelkeeper f
+  shift
+  if [ $# = 0 ]; then
+    for f in "$dir"/*; do set -- "$@" "${f##*/}"; done
+  fi
+  for f in "$@"; do
+    install -Dm644 "$dir/$f" "$pkgdir/usr/share/licenses/$pkgname/$f"
+  done
+  # Both texts of 'MIT OR Apache-2.0' in each package: a tarball without them fails here.
+  for f in LICENSE-MIT LICENSE-APACHE; do
+    [ -s "$pkgdir/usr/share/licenses/$pkgname/$f" ] || { echo "no usr/share/licenses/tunnelkeeper/$f in the tarball" >&2; return 1; }
+  done
+}
+
+package_tunnelkeeper-bin() {
+  # From readelf NEEDED of usr/bin/tunnelkeeper (libc, libm, ld-linux, libgcc_s); Engines need only glibc.
+  depends=(glibc libgcc)
+  provides=(tunnelkeeper)
+  conflicts=(tunnelkeeper)
+  install=tunnelkeeper.install
+  local root
+  root=$(_root)
+
+  # V12: Engines root-owned (fakeroot), mode 0755, no group/other-writable dir on the path
+  install -dm755 "$pkgdir/usr/libexec/tunnelkeeper"
+  install -Dm755 "$root/usr/bin/tunnelkeeper" "$pkgdir/usr/bin/tunnelkeeper"
+  local e
+  for e in openvpn openconnect charon; do
+    install -Dm755 "$root/usr/libexec/tunnelkeeper/$e" "$pkgdir/usr/libexec/tunnelkeeper/$e"
+  done
+  install -Dm644 "$root/usr/lib/systemd/system/tunnelkeeper.service" "$pkgdir/usr/lib/systemd/system/tunnelkeeper.service"
+  # /run/resolvconf before the unit starts (pacman's 21-systemd-tmpfiles.hook applies it after the transaction).
+  install -Dm644 "$root/usr/lib/tmpfiles.d/tunnelkeeper.conf" "$pkgdir/usr/lib/tmpfiles.d/tunnelkeeper.conf"
+  install -Dm644 "$root/usr/lib/NetworkManager/conf.d/90-tunnelkeeper-unmanaged.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/90-tunnelkeeper-unmanaged.conf"
+  install -Dm644 "$srcdir/tunnelkeeper.sysusers" "$pkgdir/usr/lib/sysusers.d/tunnelkeeper.conf"
+  _licenses "$root"
+}
+
+package_tunnelkeeper-gui-bin() {
+  pkgdesc='Tray GUI Client for tunnelkeeper'
+  license=('MIT OR Apache-2.0') # no Engine inside
+  # From readelf NEEDED of usr/bin/tunnelkeeper-gui on both arches (as the .deb's shlibdeps; aarch64 also
+  # links libpango-1.0 + libcairo-gobject, the latter in cairo). The tray library is
+  # dlopen'ed (libappindicator-sys: libayatana-appindicator3.so.1), so no NEEDED entry shows it.
+  # Icons go into the hicolor theme.
+  depends=("tunnelkeeper-bin=${pkgver}" glibc libgcc glib2 dbus gtk3 gdk-pixbuf2 cairo pango webkit2gtk-4.1 libsoup3
+    libayatana-appindicator hicolor-icon-theme)
+  provides=(tunnelkeeper-gui)
+  conflicts=(tunnelkeeper-gui)
+  # An admin's edit (or removal of the login start) survives upgrades.
+  backup=('etc/xdg/autostart/tunnelkeeper-gui.desktop')
+  local root
+  root=$(_root)
+
+  install -Dm755 "$root/usr/bin/tunnelkeeper-gui" "$pkgdir/usr/bin/tunnelkeeper-gui"
+  install -Dm644 "$root/usr/share/applications/tunnelkeeper-gui.desktop" "$pkgdir/usr/share/applications/tunnelkeeper-gui.desktop"
+  install -Dm644 "$root/etc/xdg/autostart/tunnelkeeper-gui.desktop" "$pkgdir/etc/xdg/autostart/tunnelkeeper-gui.desktop"
+  local icon
+  for icon in "$root"/usr/share/icons/hicolor/*/apps/tunnelkeeper-gui.png; do
+    install -Dm644 "$icon" "$pkgdir/${icon#"$root"/}"
+  done
+  # Ours only: THIRD-PARTY-LICENSES.engines belongs to tunnelkeeper-bin, which ships the Engines.
+  _licenses "$root" LICENSE-MIT LICENSE-APACHE
+}

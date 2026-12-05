@@ -33,7 +33,7 @@ One file per area; each is spec, not history (same authority as this file).
 - I.engine — openvpn2 mgmt socket; charon VICI at `unix:///var/run/tunnelkeeper/charon.vici` + `STRONGSWAN_CONF`; openconnect CLI flags + `engine-hook` env over private fd.
 - I.os — macOS: `SMAppService` daemon + mainApp, launchd plist, utun, PF_ROUTE, SCDynamicStore. Linux: systemd unit, `tunnelkeeper` group, `/dev/net/tun`, netlink, resolved D-Bus, NM unmanaged, `/etc/xdg/autostart` entry.
 - I.pkg — `.dmg`, Homebrew cask, `.deb` × 2 × 2 arch, apt repo, AUR `tunnelkeeper-bin`, GitHub Release assets.
-- I.ci — workflows: PR (L0, `l1` job, `l2` job on `macos-26` (native fakes), lint, `cargo-deny`, `cargo-audit`, invariant xref), `nightly.yml` (L1 on `ubuntu-24.04-arm`; Debian 13 + Arch KVM via `ci/l1/vm.sh`), `engines`, release, weekly OSV scan. L1 Engines: cache → release `engines-<hash>` → build.
+- I.ci — workflows: PR (L0, `l1` job, `l2` job on `macos-26` (native fakes), lint (+ `engines_pin_test`), `macos_package`, `linux_package` on `ubuntu-24.04` + `ubuntu-24.04-arm` (T35: maintscripts + apt repo tests, `packaging/linux/build.sh`, `ci/linux_package_test.sh`, artifacts), `cargo-deny`, `cargo-audit`, invariant xref), `nightly.yml` (L1 on `ubuntu-24.04-arm`; Debian 13 + Arch KVM via `ci/l1/vm.sh`), `engines`, release, weekly OSV scan. L1 Engines: cache → release `engines-<hash>` → build.
 - I.ids — frozen identifiers per §C.pkg.
 
 ## §V — invariants
@@ -83,13 +83,12 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (35: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T41) → [spec/T.done.md](spec/T.done.md).
+Done rows (36: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T41) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
-| T35 | . | Linux packaging: `.deb` split, hardened systemd unit, group postinst, prerm/purge, xdg autostart, signed apt repo, AUR `-bin` | I.pkg,I.os |
 | T47 | . | Design pass before first release: app icon set (`.icns`, Linux PNGs) + tray template icons, styled dmg window (background, size, icon positions, Applications arrow) in `build.sh`, all GUI windows (prompt, Move, Forget, result, SAML, approval guide) light + dark; mockups → user OK → code; screenshot checklist | I.pkg,I.os |
-| T36 | . | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check | V8,V29,I.pkg |
+| T36 | . | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check; apt signing key (user generates; public key → `packaging/linux/tunnelkeeper-archive-keyring.asc`), first signed apt publish to `gh-pages`, `TK_PIN_REQUIRED=1` in release context (T35) | V8,V29,I.pkg |
 | T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
 | T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
 | T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
@@ -99,6 +98,7 @@ Done rows (35: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T44 | . | L2 local macOS 27: IPsec (V20, V34 charon, ESP data both ways) + openvpn-as vs L1 images on a Gateway host the Mac under test can reach: pick one (bridged Tart, Linux test box, other); start from `.planning/t44/` (IKEv2 up, VIP, routes, V20, charon crash passed vs OrbStack container; ESP data and AS not); Gateway pin reverted after kill -9 (V1; L2 fakes are local → pin skipped) | V1,V20,V34,I.ci |
 | T46 | . | GUI SAML browser-first: GP own prelogin with browser flag → default browser → `globalprotectcallback:` bound to one open GP SAML prompt (none / several → `?`); Forti `redirect=1` → `http://127.0.0.1:8020/?id=` → `/remote/saml/auth_id` → `SVPNCOOKIE` (Profile flag `?`, GUI-side pin trust `?`; flow from memory, verify vs source/Gateway); Linux argv callback exposure mitigation; fallback = T32 window | V32,I.profile,I.api |
 | T45 | . | L0 flake on macOS (pre-T29): `child::tests::swapped_numbers_do_not_clobber` child dies with SIGKILL (wait status 9, no output); 10 of 60 runs at 49d3736, 18 of 60 with T29 changes (cause unknown; not T43's dash "Bad fd number"); find cause, no retry/skip | I.ci |
+| T48 | . | Linux DNS fallbacks without resolved, under the real unit: direct `/etc/resolv.conf` write survives the file being replaced by rename while a Tunnel is up (restore at stop, other program's edit kept or reported; B40); openresolv refusing a `resolv.conf` without its signature line → clear failure reason; resolvconf Full not exclusive (LAN resolver first on Arch); VM runs via `ci/linux_package_vm.sh` `TK_PKG_DNS` modes + one real reboot | V1,V23,I.os |
 
 ## §B — bugs
 
@@ -139,3 +139,12 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B31 | 2026-12-04 | SMAppService `register` right after own `unregister` → brief EPERM | §C.gui |
 | B32 | 2026-12-04 | cask `postflight_steps` `open` sandboxed → LaunchServices error, GUI not started | §C.pkg,T34 |
 | B33 | 2026-12-04 | Linux unit `KillMode=control-group` → `systemctl stop` SIGTERMs Engines with Daemon → `engine_crashed` before teardown | §C.arch,§C.test,T35,V38 |
+| B34 | 2026-12-04 | postinst enable gate false on first install → unit never started | §C.pkg,T35 |
+| B35 | 2026-12-04 | unit `/tmp` read-only → openvpn `--tmp-dir` EROFS | §C.arch,T35 |
+| B36 | 2026-12-04 | deb upgrade / reinstall / abort left Daemon down | §C.pkg,T35 |
+| B37 | 2026-12-04 | AUR upgrade under running Daemon → V12 refuses Engines | §C.pkg,V12,T35 |
+| B38 | 2026-12-04 | resolvconf = systemd shim with resolved stopped → Full Tunnel failed | §C.arch,T35 |
+| B39 | 2026-12-04 | resolvconf fallback could not write under `ProtectSystem=strict` | §C.arch,T35 |
+| B40 | 2026-12-04 | resolv.conf replaced by rename while Tunnel up → restore fails until next start | §C.arch,T48,V1 |
+| B41 | 2026-12-04 | Engine tarball checksum came from the same release as the tarball | §C.pkg,V12,T35 |
+| B42 | 2026-12-04 | OrbStack LXC drop-in switched unit sandboxing off in local L1 | §C.test,T41 |

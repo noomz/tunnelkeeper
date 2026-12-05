@@ -64,7 +64,7 @@ mod os {
 pub use os::{first_run, is_on, set};
 
 #[cfg(any(test, not(target_os = "macos")))]
-mod xdg {
+pub(crate) mod xdg {
     use std::io;
     use std::path::{Path, PathBuf};
 

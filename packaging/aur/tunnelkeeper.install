@@ -1,0 +1,69 @@
+# Arch convention: the package neither enables nor starts the Daemon on install.
+# Upgrade: the new Engine files would not match the hashes embedded in a running old Daemon (V12), so a
+# running Daemon is stopped before the files change (its stop is the teardown of every Tunnel, V38) and
+# started again after. The marker lives directly in /run: systemd removes /run/tunnelkeeper
+# (RuntimeDirectory) when the unit stops.
+
+_tk_restart_marker=/run/tunnelkeeper-upgrade-restart
+
+# 'systemctl stop' returns 0 even when the Daemon exited non-zero (journal entries kept, Engines not
+# drained): read the unit's state after the stop, as the Debian prerm does.
+_tk_check_stop() {
+  local result
+  result=$(systemctl show -p Result --value tunnelkeeper.service 2>/dev/null || true)
+  if systemctl is-active -q tunnelkeeper.service; then
+    echo ":: tunnelkeeper: WARNING: the Daemon is still running (its stop did not run); its routes and DNS"
+    echo ":: tunnelkeeper: WARNING: settings stay until it stops. Stop it: systemctl stop tunnelkeeper.service"
+  elif [ "$result" != success ]; then
+    echo ":: tunnelkeeper: WARNING: the Daemon did not stop cleanly (unit result: ${result:-unknown})."
+    echo ":: tunnelkeeper: WARNING: routes or DNS settings of a Tunnel may remain. The state journal in"
+    echo ":: tunnelkeeper: WARNING: /var/lib/tunnelkeeper is kept; see: journalctl -u tunnelkeeper.service"
+  fi
+}
+
+post_install() {
+  echo ":: tunnelkeeper: start the Daemon and enable it at boot:"
+  echo "     systemctl enable --now tunnelkeeper.service"
+  echo ":: tunnelkeeper: let a user talk to the Daemon (log out and in afterwards):"
+  echo "     usermod -aG tunnelkeeper <user>"
+}
+
+pre_upgrade() {
+  [ -d /run/systemd/system ] || return 0
+  if systemctl is-active -q tunnelkeeper.service; then
+    echo ":: tunnelkeeper: stopping the Daemon for the upgrade (drops every active Tunnel)"
+    if systemctl stop tunnelkeeper.service; then
+      _tk_check_stop
+      : >"$_tk_restart_marker"
+    else
+      echo ":: tunnelkeeper: could not stop tunnelkeeper.service; restart it by hand after the upgrade"
+    fi
+  fi
+}
+
+post_upgrade() {
+  [ -d /run/systemd/system ] || return 0
+  systemctl daemon-reload
+  # pacman's tmpfiles hook runs after the transaction, so after this start: /run/resolvconf first.
+  systemd-tmpfiles --create tunnelkeeper.conf || true
+  if [ -e "$_tk_restart_marker" ]; then
+    rm -f "$_tk_restart_marker"
+    echo ":: tunnelkeeper: starting the upgraded Daemon (Tunnels that were up must be connected again)"
+    systemctl start tunnelkeeper.service \
+      || echo ":: tunnelkeeper: could not start tunnelkeeper.service; see: journalctl -u tunnelkeeper.service"
+  fi
+}
+
+# Stopping the Daemon is its teardown of routes and DNS (V38). Without it the old Daemon would keep
+# running from deleted files with routes and DNS still installed.
+pre_remove() {
+  if [ -d /run/systemd/system ]; then
+    local was_active=no
+    systemctl is-active -q tunnelkeeper.service && was_active=yes
+    if systemctl disable --now tunnelkeeper.service >/dev/null 2>&1; then
+      [ "$was_active" = no ] || _tk_check_stop
+    else
+      echo ":: tunnelkeeper: could not stop tunnelkeeper.service; stop it by hand to remove its routes and DNS"
+    fi
+  fi
+}
