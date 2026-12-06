@@ -1126,25 +1126,20 @@ mod tests {
     #[tokio::test]
     async fn self_signed_engine_verifies_and_runs() {
         use std::process::Command;
-        struct Keychain(PathBuf);
-        impl Drop for Keychain {
-            fn drop(&mut self) {
-                let _ = Command::new("security")
-                    .arg("delete-keychain")
-                    .arg(&self.0)
-                    .status();
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let helpers = dir.path().join("Helpers");
         let run_dir = dir.path().join("run");
         std::fs::create_dir(&helpers).unwrap();
         std::fs::create_dir(&run_dir).unwrap();
-        let _keychain = Keychain(dir.path().join("tk.keychain"));
-        let out = Command::new("bash")
-            .arg("-c")
-            .arg(SELF_SIGN)
-            .env("W", dir.path())
+        // The signer recipe of L2 and the package job: a throwaway identity
+        // in a temp keychain, deleted when the script ends.
+        let engine = dir.path().join("signed");
+        std::fs::copy("/bin/sleep", &engine).unwrap();
+        let mut pair = engine.clone().into_os_string();
+        pair.push("=space.noomz.tunnelkeeper.engine.charon");
+        let out = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/l2/sign.sh"))
+            .arg(dir.path().join("keys"))
+            .arg(pair)
             .output()
             .unwrap();
         assert!(
@@ -1152,7 +1147,6 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let engine = dir.path().join("signed");
         std::fs::rename(&engine, helpers.join("charon")).unwrap();
         let signer =
             tunnelkeeper_platform::codesign::verified_signer(&helpers.join("charon")).unwrap();
@@ -1205,35 +1199,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(&user_copies).unwrap().count(), 0);
     }
-
-    /// Throwaway self-signed code-signing identity in a temp keychain (not
-    /// added to the search list); signs a copy of /bin/sleep as `$W/signed`.
-    #[cfg(target_os = "macos")]
-    const SELF_SIGN: &str = r#"set -e
-cd "$W"
-cat > cs.cnf <<'EOF'
-[req]
-distinguished_name=dn
-x509_extensions=ext
-prompt=no
-[dn]
-CN=tunnelkeeper test signer
-[ext]
-basicConstraints=critical,CA:false
-keyUsage=critical,digitalSignature
-extendedKeyUsage=critical,codeSigning
-EOF
-openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -config cs.cnf 2>/dev/null
-openssl pkcs12 -export -inkey key.pem -in cert.pem -out id.p12 -passout pass:pw -legacy 2>/dev/null \
-  || openssl pkcs12 -export -inkey key.pem -in cert.pem -out id.p12 -passout pass:pw
-security create-keychain -p kc "$W/tk.keychain"
-security unlock-keychain -p kc "$W/tk.keychain"
-security import id.p12 -k "$W/tk.keychain" -P pw -T /usr/bin/codesign >/dev/null
-security set-key-partition-list -S apple-tool:,apple: -s -k kc "$W/tk.keychain" >/dev/null
-H=$(openssl x509 -in cert.pem -outform der | shasum -a 1 | cut -d' ' -f1)
-cp /bin/sleep signed
-codesign -f -s "$H" --keychain "$W/tk.keychain" -i space.noomz.tunnelkeeper.engine.charon signed
-"#;
 
     /// V34 (launcher half): an exit nobody asked for is reported unrequested,
     /// with its signal.
