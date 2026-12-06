@@ -6,6 +6,7 @@
   ],
   "permissions": [
     "allow-result-view",
-    "allow-close-window"
+    "allow-close-window",
+    "allow-fit-window"
   ]
 }

@@ -40,3 +40,4 @@ Moved from SPEC.md §T; rows verbatim. Open rows stay in SPEC.md.
 | T34 | x | macOS packaging: bundle layout, inside-out signing, frozen ids, notarized `.dmg`, cask (`binary`, `uninstall`, `zap`) | V12,V29,I.pkg |
 | T41 | x | Daemon SIGTERM teardown: disconnect every Tunnel, stop Engines, revert journal, exit; then CLI `uninstall` = unregister only | V1,V23,V38,I.os |
 | T35 | x | Linux packaging: `.deb` split, hardened systemd unit, group postinst, prerm/purge, xdg autostart, signed apt repo, AUR `-bin` | I.pkg,I.os |
+| T47 | x | Design pass before first release: app icon set (`.icns`, Linux PNGs) + tray template icons, styled dmg window (background, size, icon positions, Applications arrow) in `build.sh`, all GUI windows (prompt, Move, Forget, result, SAML, approval guide) light + dark; mockups → user OK → code; screenshot checklist | I.pkg,I.os |

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F8FAFD"/><stop offset="1" stop-color="#E9EEF6"/></linearGradient>
+<radialGradient id="glow" cx="320" cy="400" r="380" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#7FF0DD" stop-opacity=".22"/><stop offset="1" stop-color="#7FF0DD" stop-opacity="0"/></radialGradient></defs>
+<rect width="640" height="400" fill="url(#g)"/><rect width="640" height="400" fill="url(#glow)"/>
+<g fill="none" stroke="#22407A" stroke-opacity=".06" stroke-width="2">
+<path d="M80 400V250a240 240 0 0 1 480 0v150"/><path d="M130 400V265a190 190 0 0 1 380 0v135"/><path d="M180 400V280a140 140 0 0 1 280 0v120"/></g>
+<g fill="none" stroke="#22407A" stroke-opacity=".38" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+<path d="M262 180 C 300 158, 340 158, 378 180" stroke-dasharray="0 9" /><path d="M368 170 L380 181 L365 186"/></g>
+<text x="320" y="330" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Helvetica, sans-serif" font-size="14" fill="#3A4A66" fill-opacity=".75">Drag Tunnelkeeper to Applications</text>
+</svg>

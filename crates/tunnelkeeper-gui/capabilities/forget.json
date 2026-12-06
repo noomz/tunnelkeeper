@@ -7,6 +7,7 @@
   "permissions": [
     "allow-forget-view",
     "allow-forget-confirm",
-    "allow-close-window"
+    "allow-close-window",
+    "allow-fit-window"
   ]
 }
