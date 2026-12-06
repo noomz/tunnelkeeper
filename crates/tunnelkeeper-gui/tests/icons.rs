@@ -1,6 +1,7 @@
 //! T47 (§C.gui Design): the shipped icons are the set `icons/render.sh` makes. Sizes are what the
 //! bundlers expect, and the macOS tray icons are template images: black + alpha only, because
 //! macOS paints them in the menu bar's own colour; any other colour shows wrong on a dark bar.
+#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
