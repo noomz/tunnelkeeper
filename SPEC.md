@@ -88,7 +88,7 @@ Done rows (38: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 
 | id | status | task | cites |
 |---|---|---|---|
-| T36 | ~ | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check; apt signing key (user generates; public key → `packaging/linux/tunnelkeeper-archive-keyring.asc`), first signed apt publish to `gh-pages`, `TK_PIN_REQUIRED=1` in release context (T35) | V8,V29,I.pkg |
+| T36 | ~ | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check; apt signing key (generated on the Linux test box by the agent at user's request 2026-12-06; public key → `packaging/linux/tunnelkeeper-archive-keyring.asc`; §C.pkg), first signed apt publish to `gh-pages`, `TK_PIN_REQUIRED=1` in release context (T35) | V8,V29,I.pkg |
 | T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
 | T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
 | T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
