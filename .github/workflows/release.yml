@@ -1,0 +1,281 @@
+name: release
+
+# T36 (SPEC §C.pkg Releases): GitHub Release of one version.
+#   push of tag v<version>: check → linux (amd64 + arm64) + common → draft release with CI assets, each
+#     attested. The notarized dmg is then built off CI (packaging/macos/build.sh, TK_NOTARY_PROFILE) and
+#     uploaded to the draft by hand: the Developer ID never reaches GitHub.
+#   workflow_dispatch from the tag (gh workflow run release.yml --ref v<version> -f tag=v<version>):
+#     finalize = check the draft, write + attest SHA256SUMS, publish.
+#     A re-run after a partial finalize needs no manual step: a SHA256SUMS already on the draft is deleted
+#     before any check and written again from the checked assets; publish waits until the draft,
+#     downloaded again, is byte for byte what this run checked and attested (assets.sh same).
+# After that, on the release machine: packaging/release/publish-local.sh (apt, cask, AUR; never in CI).
+# Attestations need a public repo on GitHub Free/Pro/Team: check and finalize refuse a private one.
+# Protection lives in the repo settings, set by the maintainer, not in this file. GitHub reads this
+# workflow from the tag's own commit, so these settings are what make "only main is released" hold:
+#   - environment "release" (draft and finalize jobs): required reviewers / deployment rules;
+#   - a tag ruleset on v*: only maintainers may create, move or delete release tags;
+#   - immutable releases: once published, a release's assets and tag cannot change.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (v<workspace version>); run the workflow from that tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: repo_is_public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          vis=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          [ "$vis" = public ] || { echo "::error::$GITHUB_REPOSITORY is $vis: artifact attestations need a public repo (GitHub Free/Pro/Team)"; exit 1; }
+      - id: version
+        name: tag_is_workspace_version
+        run: echo "version=$(packaging/release/assets.sh version-from-tag "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+      - name: tag_commit_on_main
+        run: |
+          # fetch-depth 0: origin/main is here.
+          git merge-base --is-ancestor "$(git rev-parse "$GITHUB_REF^{commit}")" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+      # V8, V9: licences and sources gate, as in pr.yml deny.
+      - name: cargo_deny_licences
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check licenses
+      - name: cargo_deny_sources
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check sources
+
+  # As pr.yml linux_package, from the tag: the pinned Engine bundle only (TK_PIN_REQUIRED=1: no pin line
+  # fails), packages installed and exercised by ci/linux_package_test.sh before they are released. No
+  # cache: the bundle is downloaded and checked against packaging/engines.sha256.
+  linux:
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      TK_PIN_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # branch stable (no tags), 2026-12-06
+        with:
+          toolchain: stable
+      - name: tauri linux deps
+        run: ci/tauri_linux_deps.sh
+      - name: tool deps
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends lintian dpkg-dev desktop-file-utils gnupg xz-utils jq
+      - name: engines_pin_test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/engines_pin_test.sh
+      - name: linux_maintscripts_test
+        run: ci/linux_maintscripts_test.sh
+      - name: linux_apt_repo_test
+        run: ci/linux_apt_repo_test.sh
+      - name: package
+        env:
+          GH_TOKEN: ${{ github.token }} # gh release download of the Engine bundle
+        run: |
+          arch=$(dpkg --print-architecture)
+          packaging/linux/build.sh "$arch"
+          # Exactly this build's three outputs: nothing the test below leaves behind can be released.
+          mkdir dist
+          cp target/release/linux/tunnelkeeper_*_"$arch".deb target/release/linux/tunnelkeeper-gui_*_"$arch".deb \
+            target/release/linux/tunnelkeeper-*-linux-"$arch".tar.gz dist/
+          [ "$(find dist -type f | wc -l)" = 3 ] || { ls -l dist; exit 1; }
+      - name: linux_package_test
+        run: sudo ci/linux_package_test.sh target/release/linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ runner.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # THIRD-PARTY-LICENSES (Rust deps via pinned cargo-about + the bundle's Engine fragment) and the Engine
+  # sources tarball (§C.lic source duty), both from the pinned bundle.
+  common:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # branch stable (no tags), 2026-12-06
+        with:
+          toolchain: stable
+      - id: about
+        run: echo "version=$(packaging/release/licenses.sh --cargo-about-version)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-about@${{ steps.about.outputs.version }}
+      - name: engine_sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: packaging/release/engine-sources.sh "$VERSION" dist
+      - name: third_party_licenses
+        run: |
+          # engine-sources.sh just unpacked and checked the pinned bundle here (packaging/engines-fetch.sh).
+          id=engines-$(engines/hash.sh)
+          bundle=${TK_ENGINES_CACHE:-$HOME/.cache/tunnelkeeper-engines}/$id/$id
+          [ -f "$bundle/SHA256SUMS" ] || { echo "::error::no checked bundle at $bundle"; exit 1; }
+          packaging/release/licenses.sh dist/THIRD-PARTY-LICENSES "$bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-common
+          path: |
+            dist/THIRD-PARTY-LICENSES
+            dist/tunnelkeeper-*-engine-sources.tar.gz
+          if-no-files-found: error
+
+  draft:
+    needs: [check, linux, common]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # gh release create
+      id-token: write # attestation signing certificate
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: assets
+        run: packaging/release/assets.sh draft "$VERSION" dist
+      - name: no_release_yet
+        run: |
+          # The list API includes drafts (a tag lookup does not).
+          n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | wc -l)
+          [ "$n" = 0 ] || { echo "::error::a release for $GITHUB_REF_NAME exists already (draft or published): refusing"; exit 1; }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: draft_release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Tunnelkeeper $VERSION" \
+            --notes "Draft: the notarized dmg is added off CI, then the finalize run checks and publishes." dist/*
+
+  finalize:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    environment: release
+    permissions:
+      contents: write # delete a stale SHA256SUMS, upload SHA256SUMS, publish
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: run_from_the_tag
+        run: |
+          # Scripts, workflow and attestation identity all come from the tag being released.
+          [ "$GITHUB_REF" = "refs/tags/$TAG" ] || { echo "::error::run this from the tag: gh workflow run release.yml --ref $TAG -f tag=$TAG (ref is $GITHUB_REF)"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: repo_is_public
+        run: |
+          vis=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          [ "$vis" = public ] || { echo "::error::$GITHUB_REPOSITORY is $vis: artifact attestations need a public repo (GitHub Free/Pro/Team)"; exit 1; }
+      - id: version
+        name: tag_is_workspace_version
+        run: echo "version=$(packaging/release/assets.sh version-from-tag "$TAG")" >> "$GITHUB_OUTPUT"
+      - name: tag_commit_on_main
+        run: |
+          # The tag still names this run's commit, and that commit is on main (fetch-depth 0: origin/main).
+          [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA" ] || { echo "::error::$TAG does not point at $GITHUB_SHA"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$TAG is not on main"; exit 1; }
+      - name: download_draft
+        run: |
+          draft=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .draft")
+          [ "$draft" = true ] || { echo "::error::need exactly one draft release for $TAG (found: ${draft:-none})"; exit 1; }
+          gh release download "$TAG" --dir dist
+          # A SHA256SUMS left by an earlier, partial run is never trusted: it goes, and is written again below.
+          if [ -e dist/SHA256SUMS ]; then
+            echo "::notice::deleting SHA256SUMS left on the draft by an earlier run"
+            gh release delete-asset "$TAG" SHA256SUMS --yes
+            rm dist/SHA256SUMS
+          fi
+      # A draft is mutable: every CI-built asset must carry this workflow's attestation from this tag and
+      # from the very commit the tag names now.
+      - name: verify_ci_attestations
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for f in dist/*; do
+            [ "${f##*/}" = "Tunnelkeeper-$VERSION-arm64.dmg" ] && continue
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+      - name: dmg_check
+        env:
+          TK_TEAM_ID: ${{ vars.TK_TEAM_ID }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: packaging/release/dmg-check.sh "$VERSION" "dist/Tunnelkeeper-$VERSION-arm64.dmg"
+      - name: sha256sums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: packaging/release/assets.sh final "$VERSION" dist
+      # Only SHA256SUMS: it lists every asset's hash, the dmg's too. The dmg itself gets no provenance
+      # statement here, which would name CI as its builder (it was built and notarized off CI).
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/SHA256SUMS
+      - name: publish
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release upload "$TAG" dist/SHA256SUMS --clobber
+          # The draft, downloaded again, must be byte for byte what this run checked and attested.
+          rm -rf final && mkdir final
+          gh release download "$TAG" --dir final
+          packaging/release/assets.sh verify "$VERSION" final
+          packaging/release/assets.sh same dist final
+          # Not a pre-release: the cask's livecheck github_latest skips pre-releases.
+          gh release edit "$TAG" --draft=false --prerelease=false --latest
