@@ -42,35 +42,64 @@ other=$(genkey other)
 for a in amd64 arm64 all; do mkdeb tkdummy 1.0 "$a"; done
 native=$(dpkg --print-architecture)
 
+# A copy: beside a committed tunnelkeeper-archive-keyring.asc the script takes that key only (below).
+mkdir "$work/bin"
+install -m 0755 "$repo/packaging/linux/apt-repo.sh" "$work/bin/apt-repo.sh"
+aptrepo=$work/bin/apt-repo.sh
+
 repo_out=$work/repo
-TK_APT_KEY=$signer "$repo/packaging/linux/apt-repo.sh" "$repo_out" "$work"/tkdummy_1.0_*.deb >"$work/build.log" 2>&1 \
+TK_APT_KEY=$signer "$aptrepo" "$repo_out" "$work"/tkdummy_1.0_*.deb >"$work/build.log" 2>&1 \
   && ok "apt-repo.sh builds" || { cat "$work/build.log"; bad "apt-repo.sh builds"; exit 1; }
 grep -q '^deb \[signed-by=/usr/share/keyrings/tunnelkeeper-archive-keyring.gpg\] https://noomz.github.io/tunnelkeeper/apt stable main' "$work/build.log" \
   && ok "prints sources line" || bad "prints sources line"
 
 # TK_APT_KEY is required, and only as a full fingerprint (a user id can match several keys)
-if env -u TK_APT_KEY "$repo/packaging/linux/apt-repo.sh" "$work/x" "$work/tkdummy_1.0_all.deb" >/dev/null 2>&1; then bad "TK_APT_KEY required"; else ok "TK_APT_KEY required"; fi
+if env -u TK_APT_KEY "$aptrepo" "$work/x" "$work/tkdummy_1.0_all.deb" >/dev/null 2>&1; then bad "TK_APT_KEY required"; else ok "TK_APT_KEY required"; fi
 for k in signer "${signer:24}" "${signer}0"; do
-  if TK_APT_KEY=$k "$repo/packaging/linux/apt-repo.sh" "$work/x-$k" "$work/tkdummy_1.0_all.deb" >"$work/k.log" 2>&1; then
+  if TK_APT_KEY=$k "$aptrepo" "$work/x-$k" "$work/tkdummy_1.0_all.deb" >"$work/k.log" 2>&1; then
     bad "TK_APT_KEY '$k' rejected"
   else
     grep -q 'must be a 40-hex-digit fingerprint' "$work/k.log" && [ ! -e "$work/x-$k" ] && ok "TK_APT_KEY '$k' rejected before use" || bad "TK_APT_KEY '$k' rejected before use"
   fi
 done
 lower=$(printf '%s' "$signer" | tr 'A-F' 'a-f')
-TK_APT_KEY=$lower "$repo/packaging/linux/apt-repo.sh" "$work/repo-lower" "$work/tkdummy_1.0_all.deb" >/dev/null 2>&1 \
+TK_APT_KEY=$lower "$aptrepo" "$work/repo-lower" "$work/tkdummy_1.0_all.deb" >/dev/null 2>&1 \
   && ok "lower-case fingerprint accepted" || bad "lower-case fingerprint accepted"
 
 gpg --batch --export "$signer" >"$work/signer.gpg"
 gpg --batch --export "$other" >"$work/other.gpg"
 cmp -s "$work/signer.gpg" "$repo_out/tunnelkeeper-archive-keyring.gpg" && ok "exported keyring is signer's key" || bad "exported keyring is signer's key"
 
+# A committed keyring beside the script: only its key signs, and its bytes are what gets published.
+mkdir "$work/pinned"
+install -m 0755 "$repo/packaging/linux/apt-repo.sh" "$work/pinned/apt-repo.sh"
+gpg --batch --armor --export "$signer" >"$work/pinned/tunnelkeeper-archive-keyring.asc"
+TK_APT_KEY=$signer "$work/pinned/apt-repo.sh" "$work/repo-pinned" "$work/tkdummy_1.0_all.deb" >/dev/null 2>&1 \
+  && cmp -s "$work/pinned/tunnelkeeper-archive-keyring.asc" "$work/repo-pinned/tunnelkeeper-archive-keyring.asc" \
+  && ok "committed keyring: its key builds, its bytes published" || bad "committed keyring: its key builds, its bytes published"
+if TK_APT_KEY=$other "$work/pinned/apt-repo.sh" "$work/repo-pinned-other" "$work/tkdummy_1.0_all.deb" >"$work/k.log" 2>&1; then
+  bad "committed keyring: other key refused"
+else
+  grep -q 'primary fingerprints differ' "$work/k.log" && ok "committed keyring: other key refused" || { cat "$work/k.log"; bad "committed keyring: other key refused"; }
+fi
+# The repo's own keyring (T36): one primary key, public only, and a throwaway key is refused in place.
+real=$repo/packaging/linux/tunnelkeeper-archive-keyring.asc
+if [ -f "$real" ]; then
+  [ "$(gpg --batch --with-colons --show-keys "$real" | grep -c '^pub:')" = 1 ] && ! grep -q 'PRIVATE KEY' "$real" \
+    && ok "repo keyring: one public primary key" || bad "repo keyring: one public primary key"
+  if TK_APT_KEY=$signer "$repo/packaging/linux/apt-repo.sh" "$work/repo-real" "$work/tkdummy_1.0_all.deb" >"$work/k.log" 2>&1; then
+    bad "repo keyring: throwaway key refused"
+  else
+    grep -q 'primary fingerprints differ' "$work/k.log" && ok "repo keyring: throwaway key refused" || { cat "$work/k.log"; bad "repo keyring: throwaway key refused"; }
+  fi
+fi
+
 # A cert-only primary key that signs with a subkey: the keyring must carry the subkey (no 'fpr!').
 gpg --batch --passphrase '' --quick-generate-key "subsigner <subsigner@example.invalid>" ed25519 cert never >/dev/null 2>&1
 subsigner=$(gpg --batch --with-colons --list-keys subsigner | awk -F: '$1=="fpr"{print $10; exit}')
 gpg --batch --passphrase '' --quick-add-key "$subsigner" ed25519 sign never >/dev/null 2>&1
 sub_out=$work/repo-sub
-TK_APT_KEY=$subsigner "$repo/packaging/linux/apt-repo.sh" "$sub_out" "$work"/tkdummy_1.0_*.deb >/dev/null 2>&1 \
+TK_APT_KEY=$subsigner "$aptrepo" "$sub_out" "$work"/tkdummy_1.0_*.deb >/dev/null 2>&1 \
   && ok "apt-repo.sh builds with a signing subkey" || bad "apt-repo.sh builds with a signing subkey"
 [ "$(gpg --batch --with-colons --show-keys "$sub_out/tunnelkeeper-archive-keyring.gpg" | grep -c '^pub:')" = 1 ] \
   && ok "subkey keyring: one primary key" || bad "subkey keyring: one primary key"
@@ -94,7 +123,7 @@ grep -q '^Architectures: amd64 arm64$' "$repo_out/dists/stable/Release" && ok "R
 
 # adding a new version keeps the old .deb in pool
 mkdeb tkdummy 1.1 "$native"
-TK_APT_KEY=$signer "$repo/packaging/linux/apt-repo.sh" "$repo_out" "$work/tkdummy_1.1_$native.deb" >/dev/null 2>&1
+TK_APT_KEY=$signer "$aptrepo" "$repo_out" "$work/tkdummy_1.1_$native.deb" >/dev/null 2>&1
 [ -f "$repo_out/pool/main/t/tkdummy/tkdummy_1.0_$native.deb" ] && [ -f "$repo_out/pool/main/t/tkdummy/tkdummy_1.1_$native.deb" ] \
   && ok "older .deb kept in pool" || bad "older .deb kept in pool"
 apt_update "$repo_out" "$work/signer.gpg" && apt-cache "${APT_OPTS[@]}" policy tkdummy 2>&1 | grep -q 'Candidate: 1.1' \
