@@ -38,6 +38,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }} # no pin line yet: looks up whether release engines-<hash> exists
         run: ci/engines_pin_test.sh
+      # T36 release scripts (packaging/release/).
+      - name: release_assets_test
+        run: ci/release_assets_test.sh
+      - name: release_engine_sources_test
+        run: ci/release_engine_sources_test.sh
+      - id: cargo_about
+        run: echo "version=$(packaging/release/licenses.sh --cargo-about-version)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-about@${{ steps.cargo_about.outputs.version }}
+      - name: release_licenses_test
+        run: ci/release_licenses_test.sh
+      - name: actionlint
+        run: |
+          # Pinned release, checked against its sha256 (actionlint_1.7.12_checksums.txt); runs shellcheck on run: blocks.
+          v=1.7.12 sum=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          curl -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v$v/actionlint_${v}_linux_amd64.tar.gz"
+          echo "$sum  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c --strict
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/*.yml
 
   deny:
     runs-on: ubuntu-24.04
@@ -195,6 +215,9 @@ jobs:
         run: ci/linux_maintscripts_test.sh
       - name: linux_apt_repo_test
         run: ci/linux_apt_repo_test.sh
+      # Needs dpkg-dev + gnupg (apt step of packaging/release/publish-local.sh, throwaway key, local origin).
+      - name: release_publish_local_test
+        run: ci/release_publish_local_test.sh
       - name: package
         env:
           GH_TOKEN: ${{ github.token }} # gh release download of the Engine bundle
