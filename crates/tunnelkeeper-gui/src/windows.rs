@@ -42,29 +42,68 @@ fn label(kind: &str) -> String {
     format!("{kind}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Width per page (T47); the height follows the page (`fit_window`).
+fn width(page: &str) -> f64 {
+    match page {
+        "prompt.html" => 440.0,
+        "result.html" => 400.0,
+        _ => 420.0,
+    }
+}
+
+/// Longest the page may make its window; taller pages scroll.
+const MAX_HEIGHT: f64 = 720.0;
+/// Height a window opens at, hidden, before its page has sized it.
+const MIN_HEIGHT: f64 = 120.0;
+
 fn open(app: &AppHandle, label: String, page: &'static str) {
     let app2 = app.clone();
     let r = app.run_on_main_thread(move || {
-        let built = WebviewWindowBuilder::new(&app2, &label, WebviewUrl::App(page.into()))
+        let b = WebviewWindowBuilder::new(&app2, &label, WebviewUrl::App(page.into()))
             .title("Tunnelkeeper")
-            .inner_size(420.0, 360.0)
+            // Small on purpose: the first fit only grows it (GTK cannot shrink a fixed window).
+            .inner_size(width(page), MIN_HEIGHT)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            // macOS: shown by `fit_window` once the page knows its height, so it never jumps.
+            // Linux: shown at once; a hidden WebKitGTK view lays out at a narrower width and
+            // measures too tall, and GTK cannot shrink the window again (T47, Ubuntu 24.04 run).
+            .visible(cfg!(target_os = "linux"))
             .center()
             .focused(true)
             .always_on_top(true)
             .incognito(true)
             // Local pages only, whatever happens inside one.
-            .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"))
-            .build();
-        match built {
-            Ok(w) => {
-                let _ = w.set_focus();
-            }
+            .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"));
+        #[cfg(target_os = "macos")]
+        let b = b
+            .title_bar_style(tauri::TitleBarStyle::Transparent)
+            .hidden_title(true);
+        match b.build() {
+            Ok(w) => show_anyway(w),
             Err(e) => eprintln!("window {label}: {e}"),
         }
     });
     if let Err(e) = r {
         eprintln!("window: {e}");
     }
+}
+
+/// A page that never calls `fit_window` (script error) still shows up, at its first size.
+fn show_anyway(w: WebviewWindow) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if w.is_visible().is_ok_and(|v| !v) {
+            reveal(&w);
+        }
+    });
+}
+
+fn reveal(w: &WebviewWindow) {
+    let _ = w.center();
+    let _ = w.show();
+    let _ = w.set_focus();
 }
 
 pub fn open_prompt(app: &AppHandle, id: &PromptId) {
@@ -250,6 +289,30 @@ pub fn close_window(window: WebviewWindow) {
     let _ = window.destroy();
 }
 
+/// Sizes a local window to its page's height (CSS px) and shows it the first time (T47).
+/// Linux: grows only. GTK never shrinks a fixed window, and the window is shown before its page
+/// measures (see `open`), so the first fit already has the real width.
+#[tauri::command]
+pub fn fit_window(window: WebviewWindow, height: f64) {
+    if !height.is_finite() {
+        return;
+    }
+    let w = width(
+        window
+            .url()
+            .map(|u| u.path().trim_start_matches('/').to_owned())
+            .unwrap_or_default()
+            .as_str(),
+    );
+    let _ = window.set_size(tauri::LogicalSize::new(
+        w,
+        height.clamp(MIN_HEIGHT, MAX_HEIGHT),
+    ));
+    if window.is_visible().is_ok_and(|v| !v) {
+        reveal(&window);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -288,19 +351,19 @@ mod tests {
         let want = BTreeMap::from([
             (
                 r#"["prompt-*"]"#.to_owned(),
-                r#"["allow-prompt-view","allow-prompt-submit","allow-close-window"]"#.to_owned(),
+                r#"["allow-prompt-view","allow-prompt-submit","allow-close-window","allow-fit-window"]"#.to_owned(),
             ),
             (
                 r#"["forget-*"]"#.to_owned(),
-                r#"["allow-forget-view","allow-forget-confirm","allow-close-window"]"#.to_owned(),
+                r#"["allow-forget-view","allow-forget-confirm","allow-close-window","allow-fit-window"]"#.to_owned(),
             ),
             (
                 r#"["move-*"]"#.to_owned(),
-                r#"["allow-move-confirm","allow-move-quit"]"#.to_owned(),
+                r#"["allow-move-confirm","allow-move-quit","allow-fit-window"]"#.to_owned(),
             ),
             (
                 r#"["result-*"]"#.to_owned(),
-                r#"["allow-result-view","allow-close-window"]"#.to_owned(),
+                r#"["allow-result-view","allow-close-window","allow-fit-window"]"#.to_owned(),
             ),
         ]);
         assert_eq!(got, want);
@@ -311,8 +374,19 @@ mod tests {
     #[test]
     fn pages_render_text_only() {
         let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let mut pages = 0;
         for f in std::fs::read_dir(ui).unwrap() {
-            let t = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            let path = f.unwrap().path();
+            // Pages, scripts and styles; images (the header icon) hold no markup.
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default();
+            if !["html", "js", "css"].contains(&ext) {
+                continue;
+            }
+            pages += 1;
+            let t = std::fs::read_to_string(&path).unwrap();
             let bad = [
                 "innerHTML",
                 "outerHTML",
@@ -325,6 +399,7 @@ mod tests {
                 assert!(!t.contains(b), "{b}");
             }
         }
+        assert!(pages > 0, "no page read");
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let csp = conf["app"]["security"]["csp"].as_str().unwrap();

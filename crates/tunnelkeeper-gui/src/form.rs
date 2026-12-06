@@ -17,7 +17,9 @@ const FILE_MAX: usize = 256 * 1024;
 /// What the window renders. Holds no value, only which fields are saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
+    /// The Profile; `subtitle` says what is asked.
     pub title: String,
+    pub subtitle: String,
     pub kind: PromptKind,
     /// Fields the user fills in.
     pub fields: Vec<FieldView>,
@@ -74,9 +76,18 @@ impl fmt::Debug for Submitted {
     }
 }
 
+/// The Gateway's label as sent; without one, the field name with a capital first letter (T47:
+/// `password` → "Password").
 fn label(f: &PromptField) -> String {
     let l = f.label.as_deref().map(clean).unwrap_or_default();
-    if l.is_empty() { clean(&f.name) } else { l }
+    if !l.is_empty() {
+        return l;
+    }
+    let name = clean(&f.name);
+    let mut c = name.chars();
+    c.next()
+        .map(|first| first.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// The SAML page, when it may be shown.
@@ -84,6 +95,20 @@ fn https(p: &PromptInfo) -> Option<String> {
     let u = p.login_url.as_deref()?;
     // Compared as is: a clean URL has nothing for `clean` to remove.
     (u.starts_with("https://") && clean(u) == u).then(|| u.to_owned())
+}
+
+/// The line under the Profile name (T47).
+fn subtitle(k: PromptKind) -> String {
+    if k == PromptKind::Notice {
+        return "Message from the Gateway".into();
+    }
+    let name = prompt_name(k);
+    let mut c = name.chars();
+    let first = c
+        .next()
+        .map(|f| f.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+    format!("{first}{} needed to connect", c.as_str())
 }
 
 fn p12_ok(fill: &Fill) -> bool {
@@ -99,11 +124,15 @@ pub fn view(
     errors: Vec<String>,
 ) -> View {
     let login_url = https(p);
-    let refused = (p.kind == PromptKind::Saml && login_url.is_none())
-        .then(|| "The login page is not https; it is not shown.".to_owned());
+    let refused = (p.kind == PromptKind::Saml && login_url.is_none()).then(|| {
+        "The Gateway sent a login page that is not https, so Tunnelkeeper does not open it. \
+             Ask your VPN admin about the SAML login address."
+            .to_owned()
+    });
     let p12 = p12_ok(fill);
     View {
-        title: format!("{profile}: {}", prompt_name(p.kind)),
+        title: profile.to_owned(),
+        subtitle: subtitle(p.kind),
         kind: p.kind,
         fields: fill
             .ask
@@ -231,7 +260,7 @@ mod tests {
         let f = fill(&p, store);
         let v = view(&p, "corp", &f, true, 100, vec![]);
         assert_eq!(v.fields.len(), 1);
-        assert_eq!(v.saved, ["password"]);
+        assert_eq!(v.saved, ["Password"]);
         assert!(v.offer_save);
         let json = serde_json::to_string(&v).unwrap();
         assert!(!json.contains("hunter2-secret"), "{json}");
@@ -257,7 +286,7 @@ mod tests {
         );
         let f = fill(&p, MemStore::default());
         let errs = typed(&f, &submitted(&[("username", "al")])).unwrap_err();
-        assert_eq!(errs, ["password: empty"]);
+        assert_eq!(errs, ["Password: empty"]);
         let ok = typed(
             &f,
             &submitted(&[("username", "al"), ("password", "pw"), ("x", "y")]),
@@ -316,6 +345,32 @@ mod tests {
             assert_eq!(v.login_url.is_some(), shown, "{url}");
             assert_eq!(v.refused.is_some(), !shown, "{url}");
         }
+    }
+
+    #[test]
+    fn title_is_profile_and_subtitle_names_the_ask() {
+        let mut p = prompt(1, 1, None, vec![field("password", true, false)]);
+        let f = fill(&p, MemStore::default());
+        let v = view(&p, "Work VPN", &f, true, 1, vec![]);
+        assert_eq!(
+            (v.title.as_str(), v.subtitle.as_str()),
+            ("Work VPN", "Password needed to connect")
+        );
+        p.kind = PromptKind::Otp;
+        assert_eq!(
+            view(&p, "w", &f, true, 1, vec![]).subtitle,
+            "One-time code needed to connect"
+        );
+        p.kind = PromptKind::Xauth;
+        assert_eq!(
+            view(&p, "w", &f, true, 1, vec![]).subtitle,
+            "XAuth needed to connect"
+        );
+        p.kind = PromptKind::Notice;
+        assert_eq!(
+            view(&p, "w", &f, true, 1, vec![]).subtitle,
+            "Message from the Gateway"
+        );
     }
 
     #[test]

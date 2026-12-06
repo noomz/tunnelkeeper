@@ -6,7 +6,17 @@ let deadline = 0;
 let inputs = [];
 
 function showErrors(list) {
-  $("errors").replaceChildren(...list.map((t) => el("li", t)));
+  $("error-list").replaceChildren(...list.map((t) => el("li", t)));
+  $("errors").hidden = !list.length;
+}
+
+// "a", "a and b", "a, b and c"
+function listed(xs) {
+  return xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+}
+
+function sentence(s) {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
 }
 
 function field(f) {
@@ -30,19 +40,25 @@ async function load() {
   if (!v) { await invoke("close_window"); return; }
   inputs = [];
   $("title").textContent = v.title;
+  $("subtitle").textContent = v.subtitle;
   $("login").textContent = v.login_url || "";
   $("login").hidden = !v.login_url;
+  $("login-help").hidden = !v.login_url;
   $("refused").textContent = v.refused || "";
   $("refused").hidden = !v.refused;
-  $("saved").textContent = v.saved.length ? "Saved: " + v.saved.join(", ") : "";
+  $("saved").textContent = v.saved.length ? sentence(listed(v.saved)) + " saved in keychain" : "";
   $("fields").replaceChildren(...(v.refused ? [] : v.fields.map(field)));
   $("p12").hidden = true;
   $("save-row").hidden = !v.offer_save;
   $("ok").hidden = !!v.refused;
+  $("ok").textContent = v.kind === "notice" ? "Continue" : "Connect";
+  $("cancel").textContent = v.refused ? "Close" : "Not now";
+  $("cancel").classList.toggle("primary", !!v.refused);
   deadline = Date.now() + v.expires_in_s * 1000;
   showErrors(v.errors);
   const first = document.querySelector("#fields input");
   if (first) first.focus();
+  window.fitWindow();
 }
 
 async function submit(event) {
@@ -73,7 +89,8 @@ async function submit(event) {
 
 setInterval(() => {
   const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
-  $("expires").textContent = deadline ? left + " s left" : "";
+  const m = Math.floor(left / 60), s = String(left % 60).padStart(2, "0");
+  $("expires").textContent = deadline ? "Expires in " + m + ":" + s : "";
 }, 1000);
 $("form").addEventListener("submit", submit);
 $("cancel").addEventListener("click", () => invoke("close_window"));

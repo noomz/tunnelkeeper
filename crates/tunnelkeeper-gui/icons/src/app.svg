@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+<clipPath id="s4-clip"><path d="M512 100c-186 0-268 0-340 72S100 326 100 512s0 268 72 340 154 72 340 72 268 0 340-72 72-154 72-340 0-268-72-340-154-72-340-72z"/></clipPath>
+<filter id="s4-shadow" x="-10%" y="-10%" width="120%" height="125%"><feGaussianBlur in="SourceAlpha" stdDeviation="14"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.30"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+
+<linearGradient id="s4-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4B3FE0"/><stop offset=".55" stop-color="#2F6FD8"/><stop offset="1" stop-color="#14B8A6"/></linearGradient>
+<radialGradient id="s4-warm" cx="760" cy="200" r="420" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFB547" stop-opacity=".95"/><stop offset=".45" stop-color="#FF7A6B" stop-opacity=".45"/><stop offset="1" stop-color="#FF7A6B" stop-opacity="0"/></radialGradient>
+<radialGradient id="s4-cool" cx="140" cy="900" r="420" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#7DE3FF" stop-opacity=".7"/><stop offset="1" stop-color="#7DE3FF" stop-opacity="0"/></radialGradient>
+<linearGradient id="s4-white" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#ECE6F6"/></linearGradient>
+<radialGradient id="s4-lamp" cx="512" cy="330" r="70" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFF7D6"/><stop offset=".6" stop-color="#FFC24A"/><stop offset="1" stop-color="#F59E0B"/></radialGradient>
+<radialGradient id="s4-glow" cx="512" cy="330" r="200" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFE9A8" stop-opacity=".9"/><stop offset="1" stop-color="#FFE9A8" stop-opacity="0"/></radialGradient>
+<filter id="s4-soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope=".28"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+<g filter="url(#s4-shadow)"><g clip-path="url(#s4-clip)">
+<rect width="1024" height="1024" fill="url(#s4-bg)"/>
+<rect width="1024" height="1024" fill="url(#s4-warm)"/>
+<rect width="1024" height="1024" fill="url(#s4-cool)"/>
+<path d="M190 1024V470a322 322 0 0 1 644 0v554" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="54"/>
+<g filter="url(#s4-soft)">
+  <path d="M262 1024 C250 640 330 470 512 470 C694 470 774 640 762 1024 Z" fill="url(#s4-white)"/>
+  <path d="M306 478 C306 236 718 236 718 478 Z" fill="url(#s4-white)"/>
+  <rect x="250" y="456" width="524" height="52" rx="26" fill="url(#s4-white)"/>
+</g>
+<g filter="url(#s4-soft)"><g transform="translate(386 880) scale(1 1)"><path d="M-110 150 C-130 60 -110 0 -86 -18 a24 24 0 0 1 44 -14 a24 24 0 0 1 44 -6 a24 24 0 0 1 44 4 a24 24 0 0 1 40 22 C110 30 120 90 100 150 Z" fill="url(#s4-white)" stroke="#D9D0EC" stroke-width="6"/></g><g transform="translate(638 880) scale(-1 1)"><path d="M-110 150 C-130 60 -110 0 -86 -18 a24 24 0 0 1 44 -14 a24 24 0 0 1 44 -6 a24 24 0 0 1 44 4 a24 24 0 0 1 40 22 C110 30 120 90 100 150 Z" fill="url(#s4-white)" stroke="#D9D0EC" stroke-width="6"/></g></g>
+<path d="M276 512 H748" stroke="#D9D0EC" stroke-width="7" stroke-linecap="round"/>
+<circle cx="512" cy="330" r="200" fill="url(#s4-glow)"/>
+<circle cx="512" cy="336" r="60" fill="url(#s4-lamp)"/>
+<ellipse cx="438" cy="660" rx="24" ry="31" fill="#2E2466"/><ellipse cx="586" cy="660" rx="24" ry="31" fill="#2E2466"/>
+<ellipse cx="512" cy="742" rx="40" ry="28" fill="#F49AB8"/>
+</g></g>
+<path d="M512 100c-186 0-268 0-340 72S100 326 100 512s0 268 72 340 154 72 340 72 268 0 340-72 72-154 72-340 0-268-72-340-154-72-340-72z" fill="none" stroke="#fff" stroke-opacity=".14" stroke-width="3"/>
+</svg>

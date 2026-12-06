@@ -3,17 +3,18 @@
 <head><meta charset="utf-8"><title>Tunnelkeeper</title><link rel="stylesheet" href="style.css"></head>
 <body>
 <form id="form" autocomplete="off">
-<h1 id="title"></h1>
-<p id="login" class="url" hidden></p>
-<p id="refused" hidden></p>
-<div id="saved" class="muted"></div>
+<div class="head"><img src="app-icon.png" alt=""><div><h1 id="title"></h1><p class="sub" id="subtitle"></p></div></div>
+<div id="errors" class="callout error" hidden><ul id="error-list"></ul></div>
+<div id="refused" class="callout warn" hidden></div>
+<p id="login-help" hidden>Open this page in your browser, sign in, then paste the cookie it gives you.</p>
+<div id="login" class="url" hidden></div>
+<div id="saved" class="saved"></div>
 <div id="fields"></div>
 <label id="p12" hidden><span>PKCS#12 password</span><input type="password" id="p12-password" autocomplete="off"></label>
-<label class="check" id="save-row" hidden><input type="checkbox" id="save" checked><span>Save after it works</span></label>
-<ul id="errors" class="errors"></ul>
-<p id="expires" class="muted"></p>
-<div class="buttons"><button type="button" id="cancel">Not now</button><button type="submit" id="ok">Continue</button></div>
+<label class="check" id="save-row" hidden><input type="checkbox" id="save" checked><span>Save to keychain after it works</span></label>
+<div class="foot"><span id="expires" class="expires"></span><div class="buttons"><button type="button" id="cancel">Not now</button><button type="submit" id="ok" class="primary">Connect</button></div></div>
 </form>
+<script src="common.js"></script>
 <script src="prompt.js"></script>
 </body>
 </html>

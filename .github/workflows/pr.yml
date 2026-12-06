@@ -146,6 +146,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2.12.5
+      # dmgbuild (dmg window layout, T47) needs Python >= 3.11.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - name: identifier_freeze_check_test
         run: ci/identifier_freeze_check_test.sh
       - name: engines_pin_test

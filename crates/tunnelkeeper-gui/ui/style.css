@@ -1,15 +1,76 @@
-:root { color-scheme: light dark; font: 13px system-ui, sans-serif; }
-body { margin: 0; padding: 20px; }
-h1 { font-size: 15px; margin: 0 0 12px; }
-label { display: block; margin: 10px 0; }
-label > span { display: block; margin-bottom: 4px; }
-input[type="text"], input[type="password"] { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; }
-.check { display: flex; gap: 8px; align-items: center; }
-.check > span { margin: 0; }
+/* Tunnelkeeper windows (T47, §C.gui Design): light/dark tokens from prefers-color-scheme;
+   --bg = macOS 27 window background (measured: #FFFFFF / #252424), so the title bar blends in;
+   html.linux (common.js) = Adwaita accent + corners on Linux. */
+:root {
+  color-scheme: light dark;
+  --bg: #FFFFFF; --fg: rgba(0,0,0,.86); --fg2: rgba(0,0,0,.54);
+  --field: rgba(0,0,0,.035); --field-border: rgba(0,0,0,.12); --sep: rgba(0,0,0,.09);
+  --accent: #0A6CFF; --on-accent: #FFFFFF; --focus: rgba(10,108,255,.38);
+  --btn: rgba(0,0,0,.07); --btn-border: transparent; --btn-shadow: none;
+  --danger: #E0301E; --error: #C4271B; --error-bg: rgba(224,48,30,.08);
+  --warn: #8A5300; --warn-bg: rgba(255,159,10,.14); --code-bg: rgba(0,0,0,.05);
+  --radius-field: 7px; --radius-btn: 999px;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, "Cantarell", "Ubuntu", sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #252424; --fg: rgba(255,255,255,.88); --fg2: rgba(255,255,255,.55);
+  --field: rgba(255,255,255,.07); --field-border: rgba(255,255,255,.13); --sep: rgba(255,255,255,.08);
+  --accent: #0A84FF; --focus: rgba(10,132,255,.45);
+  --btn: rgba(255,255,255,.13); --btn-border: transparent; --btn-shadow: none;
+  --danger: #FF453A; --error: #FF6961; --error-bg: rgba(255,69,58,.14);
+  --warn: #FFB340; --warn-bg: rgba(255,159,10,.15); --code-bg: rgba(255,255,255,.06);
+} }
+html.linux { --accent: #3584E4; --focus: rgba(53,132,228,.5); --radius-field: 6px; --radius-btn: 6px; --danger: #E01B24;
+  font-family: "Cantarell", "Ubuntu", system-ui, sans-serif; }
+html.linux { --bg: #FAFAFA; }
+@media (prefers-color-scheme: dark) { html.linux { --bg: #242424; } }
+
+* { box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); }
+body { margin: 0; padding: 20px 22px 18px; -webkit-user-select: none; user-select: none; cursor: default; }
 [hidden] { display: none !important; }
-.muted { opacity: 0.7; }
-.url { word-break: break-all; user-select: all; }
-.errors { color: #c0392b; margin: 10px 0; padding-left: 18px; }
-.errors:empty { display: none; }
-.buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-button { font: inherit; padding: 6px 14px; }
+
+.head { display: grid; grid-template-columns: 48px 1fr; gap: 14px; align-items: center; margin-bottom: 16px; }
+.head img { width: 48px; height: 48px; }
+h1 { font-size: 14px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+.sub { margin: 2px 0 0; color: var(--fg2); font-size: 12px; }
+p { margin: 0 0 10px; }
+
+label { display: block; margin: 0 0 12px; }
+label > span { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 500; color: var(--fg2); }
+input[type=text], input[type=password] {
+  width: 100%; height: 28px; padding: 0 9px; font: inherit; color: var(--fg);
+  background: var(--field); border: 1px solid var(--field-border); border-radius: var(--radius-field); outline: none;
+  -webkit-user-select: text; user-select: text;
+}
+input[type=text]:focus, input[type=password]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
+input[type=file] { font: inherit; color: var(--fg2); }
+.check { display: flex; gap: 8px; align-items: center; margin: 4px 0 0; }
+.check > span { margin: 0; font-size: 13px; font-weight: 400; color: var(--fg); }
+input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
+
+.saved { display: flex; align-items: center; gap: 6px; margin: -6px 0 12px; font-size: 12px; color: var(--fg2); }
+.saved:empty { display: none; }
+.saved::before { content: ""; width: 12px; height: 12px; border-radius: 3px; background: currentColor; opacity: .35;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 5V3.6a3 3 0 0 1 6 0V5h.6c.5 0 .9.4.9.9v4.2c0 .5-.4.9-.9.9H2.4a.9.9 0 0 1-.9-.9V5.9c0-.5.4-.9.9-.9zm1.3 0h3.4V3.6a1.7 1.7 0 0 0-3.4 0z'/%3E%3C/svg%3E") center/contain no-repeat; opacity: .7; }
+
+.callout { border-radius: 8px; padding: 8px 11px; margin: 0 0 14px; font-size: 12.5px; }
+.callout.error { background: var(--error-bg); color: var(--error); }
+.callout.warn { background: var(--warn-bg); color: var(--warn); }
+.callout ul { margin: 0; padding-left: 16px; }
+.callout:empty { display: none; }
+
+.url { font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code-bg); border-radius: 7px;
+  padding: 8px 10px; margin: 0 0 14px; word-break: break-all; -webkit-user-select: all; user-select: all; }
+
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; }
+.expires { font-size: 12px; color: var(--fg2); font-variant-numeric: tabular-nums; }
+.buttons { display: flex; gap: 10px; margin-left: auto; }
+button { font: inherit; font-weight: 500; height: 28px; min-width: 88px; padding: 0 16px; border-radius: var(--radius-btn);
+  color: var(--fg); background: var(--btn); border: .5px solid var(--btn-border); box-shadow: var(--btn-shadow); }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+button.danger { background: var(--danger); color: #fff; border-color: transparent; }
+button:disabled { opacity: .5; }
+button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--focus); }
+.spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--sep); border-top-color: var(--fg2);
+  border-radius: 50%; vertical-align: -2px; margin-right: 6px; }

@@ -1,0 +1,7 @@
+# dmgbuild and its dependencies, pinned by hash (T47): writes the dmg window layout (.DS_Store)
+# without Finder, so packaging/macos/build.sh works headless (hosted CI). Installed with
+# --require-hashes --no-deps --only-binary=:all: into a cached venv. Python >= 3.11.
+# Hashes: pip download + PyPI JSON digests agree (2026-12-05).
+dmgbuild==2.0.0 --hash=sha256:3d4f33f3a0def7ae2a43701a40aa6ae341f90445433694abd4bc67aab779d2f8
+ds-store==1.3.4 --hash=sha256:6d8ae662921846c96b03c244a92aab19a5b4fb3d9cada118fc83cace9250f049
+mac-alias==2.2.4 --hash=sha256:c20f95f75d7f966dd8ea2f84c317d4ff4abee0db9cc8a13b454891c15aa04226

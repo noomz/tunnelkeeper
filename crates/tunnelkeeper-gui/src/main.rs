@@ -93,6 +93,7 @@ fn main() {
             windows::move_quit,
             windows::result_view,
             windows::close_window,
+            windows::fit_window,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

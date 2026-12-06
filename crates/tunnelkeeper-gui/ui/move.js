@@ -5,7 +5,9 @@ const $ = (id) => document.getElementById(id);
 $("ok").addEventListener("click", async () => {
   $("ok").disabled = true;
   $("quit").disabled = true;
-  $("text").textContent = "Moving…";
+  const spin = document.createElement("span");
+  spin.className = "spinner";
+  $("text").replaceChildren(spin, "Moving…");
   try {
     await invoke("move_confirm");
   } catch (e) {
@@ -15,3 +17,4 @@ $("ok").addEventListener("click", async () => {
   }
 });
 $("quit").addEventListener("click", () => invoke("move_quit"));
+window.fitWindow();

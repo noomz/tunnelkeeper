@@ -317,7 +317,7 @@ async fn saved_values_never_answer_another_clients_prompt() {
     // Opened from the menu: filled, but only a submit sends it.
     rig.tx.send(Cmd::OpenPrompt(id.clone())).unwrap();
     assert_eq!(rig.ev().await, Ev::Show(id.clone()));
-    assert_eq!(rig.view(&id).await.unwrap().saved, ["password"]);
+    assert_eq!(rig.view(&id).await.unwrap().saved, ["Password"]);
     d.quiet().await;
     let done = rig.submit(&id, &[], false);
     assert_eq!(d.accept_answer().await.0["password"], "saved");

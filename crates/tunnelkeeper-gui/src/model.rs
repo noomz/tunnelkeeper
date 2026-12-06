@@ -85,17 +85,22 @@ fn setup_rows(s: &Setup) -> Vec<Row> {
     let text = |t: &str| Row::Text(t.into());
     match s {
         Setup::Move => vec![
-            text("Tunnelkeeper runs only from Applications."),
+            text("Tunnelkeeper runs only from the Applications folder."),
             Row::Item("Move to Applications…".into(), Click::MoveToApplications),
         ],
-        Setup::Register => vec![Row::Item("Set up the Daemon".into(), Click::Register)],
+        Setup::Register => vec![
+            text("One-time setup: the Daemon runs in the background and keeps your Tunnels up."),
+            Row::Item("Set Up the Daemon…".into(), Click::Register),
+        ],
         Setup::Approve => vec![
-            text("Allow Tunnelkeeper in System Settings → Login Items."),
+            text(
+                "Almost done: turn on Tunnelkeeper in System Settings → General → Login Items & Extensions.",
+            ),
             Row::Item("Open Login Items…".into(), Click::OpenLoginItems),
         ],
         Setup::Repair => vec![
             text("The Daemon is set up but does not answer."),
-            Row::Item("Repair (set up again)".into(), Click::Register),
+            Row::Item("Repair (Set Up Again)".into(), Click::Register),
             Row::Item("Open Login Items…".into(), Click::OpenLoginItems),
         ],
         Setup::Failed(msg) => vec![
@@ -239,7 +244,7 @@ pub fn menu(
     }
     if extras.install_cli {
         rows.push(Row::Item(
-            "Install command-line tool…".into(),
+            "Install Command-Line Tool…".into(),
             Click::InstallCli,
         ));
     }

@@ -23,7 +23,7 @@ use tunnelkeeper_api::{Client, ClientError, ErrorCode, Mirror, Update};
 use tunnelkeeper_keychain::{Fill, Store, Vault};
 
 use crate::form::{self, Submitted, View};
-use crate::model::{Link, Note, Tracker, clean, profile_of, prompt_name};
+use crate::model::{Link, Note, Tracker, clean, profile_of};
 use crate::saml;
 
 /// What the task shows. Calls must not block.
@@ -483,7 +483,7 @@ impl<U: Ui> Agent<U> {
         };
         match saml::target(&o.info) {
             Some(t) => {
-                let title = format!("{}: {}", o.profile, prompt_name(o.info.kind));
+                let title = format!("Sign in — {}", o.profile);
                 self.ui.show_saml(id, &title, &t);
             }
             None => self.ui.show_prompt(id),

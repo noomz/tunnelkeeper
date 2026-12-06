@@ -78,16 +78,16 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V36: Profile `server_cert_sha256` set → Engine accepts only a Gateway whose SPKI SHA-256 equals it: no CA fallback, no prefix match, no trust-on-first-use. test: `servercert_pin_spki` (L0 argv + L1 openconnect fake server: other key refused, same key with new cert accepted).
 - V37: Answer bound for an Engine control line (openvpn mgmt, openconnect stdin) holding CR, LF or NUL → refused, never written; Tunnel fails. test: `answer_line_injection` (L0; openvpn side `quoting`).
 - V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform + L1 kill -TERM + L2 `launchctl bootout`).
+- V39: Every local window (prompt, forget, move, result) loads its own page, whatever other local or SAML windows are open in the GUI. test: `local_windows_load_together` (GUI run on Ubuntu 24.04 + macOS: prompt open, then Forget; both render their page; pending T49).
 
 ## §T — tasks
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (36: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T41) → [spec/T.done.md](spec/T.done.md).
+Done rows (37: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T41 T47) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
-| T47 | . | Design pass before first release: app icon set (`.icns`, Linux PNGs) + tray template icons, styled dmg window (background, size, icon positions, Applications arrow) in `build.sh`, all GUI windows (prompt, Move, Forget, result, SAML, approval guide) light + dark; mockups → user OK → code; screenshot checklist | I.pkg,I.os |
 | T36 | . | Release workflow: GitHub Release assets, `SHA256SUMS`, attestations, `THIRD-PARTY-LICENSES`, Engine sources, binary link check; apt signing key (user generates; public key → `packaging/linux/tunnelkeeper-archive-keyring.asc`), first signed apt publish to `gh-pages`, `TK_PIN_REQUIRED=1` in release context (T35) | V8,V29,I.pkg |
 | T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
 | T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
@@ -99,6 +99,7 @@ Done rows (36: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T46 | . | GUI SAML browser-first: GP own prelogin with browser flag → default browser → `globalprotectcallback:` bound to one open GP SAML prompt (none / several → `?`); Forti `redirect=1` → `http://127.0.0.1:8020/?id=` → `/remote/saml/auth_id` → `SVPNCOOKIE` (Profile flag `?`, GUI-side pin trust `?`; flow from memory, verify vs source/Gateway); Linux argv callback exposure mitigation; fallback = T32 window | V32,I.profile,I.api |
 | T45 | . | L0 flake on macOS (pre-T29): `child::tests::swapped_numbers_do_not_clobber` child dies with SIGKILL (wait status 9, no output); 10 of 60 runs at 49d3736, 18 of 60 with T29 changes (cause unknown; not T43's dash "Bad fd number"); find cause, no retry/skip | I.ci |
 | T48 | . | Linux DNS fallbacks without resolved, under the real unit: direct `/etc/resolv.conf` write survives the file being replaced by rename while a Tunnel is up (restore at stop, other program's edit kept or reported; B40); openresolv refusing a `resolv.conf` without its signature line → clear failure reason; resolvconf Full not exclusive (LAN resolver first on Arch); VM runs via `ci/linux_package_vm.sh` `TK_PKG_DNS` modes + one real reboot | V1,V23,I.os |
+| T49 | . | Linux GUI: second local window loads WebKitGTK error page (B44): find cause (incognito ephemeral context vs `tauri://` handler?), fix, `local_windows_load_together` on Ubuntu 24.04 + macOS; also check whether closed windows stay in macOS window list (seen off screen in T47 run) | V39,V32,I.os |
 
 ## §B — bugs
 
@@ -148,3 +149,5 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B40 | 2026-12-04 | resolv.conf replaced by rename while Tunnel up → restore fails until next start | §C.arch,T48,V1 |
 | B41 | 2026-12-04 | Engine tarball checksum came from the same release as the tarball | §C.pkg,V12,T35 |
 | B42 | 2026-12-04 | OrbStack LXC drop-in switched unit sandboxing off in local L1 | §C.test,T41 |
+| B43 | 2026-12-05 | Linux local window kept wrong height: hidden WebKitGTK measured narrow, GTK never shrinks a fixed window | §C.gui,T47 |
+| B44 | 2026-12-05 | Linux second local window in one GUI process shows "The URL can't be shown" | §C.gui,V39,T49 |

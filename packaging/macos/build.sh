@@ -22,6 +22,9 @@
 #   TK_DEV_ENGINES=1   dev build: dmg named Tunnelkeeper-<version>-arm64-dev.dmg (packaging/macos/cask.sh
 #                      refuses it); refused together with TK_NOTARY_PROFILE (a dev build is never notarized).
 #   TK_OUT             output dir (default target/release/macos).
+#   TK_PYTHON          Python >= 3.11 for dmgbuild (default python3).
+#   TK_DMGBUILD_CACHE  venv cache for dmgbuild (default ~/.cache/tunnelkeeper-dmgbuild), one venv per
+#                      packaging/macos/dmg/requirements.txt hash.
 # Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64[-dev].dmg
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -80,6 +83,37 @@ minos_check() {
       || die "$f minos $v > LSMinimumSystemVersion $min"
     echo "minos $v  ${f#"$app"/}" >&2
   done
+}
+
+# dmgbuild (hash-pinned, packaging/macos/dmg/requirements.txt) writes the dmg window layout without
+# Finder, so this runs headless (T47). Sets $dmgbuild.
+dmgbuild_venv() {
+  local req=$repo/packaging/macos/dmg/requirements.txt py=${TK_PYTHON:-python3} v
+  "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null \
+    || die "dmgbuild needs Python >= 3.11 ($py: $("$py" --version 2>&1)); set TK_PYTHON"
+  v=${TK_DMGBUILD_CACHE:-$HOME/.cache/tunnelkeeper-dmgbuild}/$(shasum -a 256 < "$req" | cut -c1-16)
+  if [ ! -x "$v/bin/dmgbuild" ]; then
+    rm -rf "$v"
+    "$py" -m venv "$v"
+    "$v/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes --no-deps \
+      --only-binary=:all: -r "$req" >&2 || { rm -rf "$v"; die "dmgbuild install failed"; }
+  fi
+  dmgbuild=$v/bin/dmgbuild
+}
+
+# The window layout made it into the image: .DS_Store, background, both icons (T47).
+dmg_check() {
+  local mnt bad=
+  mnt=$(mktemp -d)
+  hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$1"
+  [ -s "$mnt/.DS_Store" ] || bad="no .DS_Store"
+  [ -s "$mnt/.background.tiff" ] || bad="$bad no .background.tiff" # dmgbuild 2 puts it at the root
+  [ -d "$mnt/Tunnelkeeper.app" ] || bad="$bad no Tunnelkeeper.app"
+  [ "$(readlink "$mnt/Applications")" = /Applications ] || bad="$bad no Applications link"
+  hdiutil detach -quiet "$mnt"
+  rmdir "$mnt"
+  [ -z "$bad" ] || die "dmg layout:$bad"
+  echo "dmg layout: .DS_Store, background, app, Applications link" >&2
 }
 
 notarize() { # <file> <what>
@@ -149,12 +183,12 @@ if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
   xcrun stapler validate "$app"
 fi
 
-log "dmg"
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/Tunnelkeeper.app"
-ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -volname Tunnelkeeper -srcfolder "$stage" -format UDZO -ov "$dmg"
+log "dmg (dmgbuild: window layout, background)"
+dmgbuild_venv
+rm -f "$dmg"
+"$dmgbuild" -s "$repo/packaging/macos/dmg/settings.py" -D app="$app" \
+  -D background="$repo/packaging/macos/dmg/background.tiff" Tunnelkeeper "$dmg" >&2
+dmg_check "$dmg"
 sign "$dmg"
 codesign --verify --strict "$dmg"
 

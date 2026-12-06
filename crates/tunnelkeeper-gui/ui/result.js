@@ -7,6 +7,7 @@ async function load() {
   if (!r) { await invoke("close_window"); return; }
   $("title").textContent = r[0];
   $("text").textContent = r[1];
+  window.fitWindow();
 }
 
 $("close").addEventListener("click", () => invoke("close_window"));
