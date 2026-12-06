@@ -110,7 +110,8 @@ mod tests {
     }
 
     fn run(script: &str, fds: Vec<(OwnedFd, RawFd)>) -> String {
-        let mut cmd = Command::new("/bin/sh");
+        // bash: dash (/bin/sh on Ubuntu) refuses a redirect from a 2-digit fd.
+        let mut cmd = Command::new("/bin/bash");
         cmd.arg("-c").arg(script);
         map_fds(&mut cmd, fds).unwrap();
         let out = cmd.output().unwrap();
