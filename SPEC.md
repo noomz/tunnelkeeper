@@ -84,7 +84,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (37: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T41 T47) → [spec/T.done.md](spec/T.done.md).
+Done rows (38: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T41 T43 T47) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
@@ -94,7 +94,6 @@ Done rows (37: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
 | T40 | . | Docs: README (non-affiliation, unverified labels: GP tunnel, Forti SSL tunnel, FortiGate IKEv2), AppIndicator on Debian GNOME, keychain item removal, `routes` hint for FortiGate IPsec, dev signing identity | I.cli |
 | T42 | . | Launcher: refused signal/kill (EPERM etc.) = error: logged loud, Engine kept as running (no exit report while it lives), stop retried; L0 test with a child the Daemon may not signal (B26) | V34,V38,I.engine |
-| T43 | ~ | L0 red on hosted runners (pre-T28): `child::tests::swapped_numbers_do_not_clobber` redirects a 2-digit fd in `/bin/sh` → dash (ubuntu-24.04) "Bad fd number" → run it with bash or a 1-digit fd; `launcher::tests::self_signed_engine_verifies_and_runs` needs a code-signing identity → macos-26 "no identity found" → CI creates a throwaway self-signed identity in a temp keychain, test never skips | V12,I.ci |
 | T44 | . | L2 local macOS 27: IPsec (V20, V34 charon, ESP data both ways) + openvpn-as vs L1 images on a Gateway host the Mac under test can reach: pick one (bridged Tart, Linux test box, other); start from `.planning/t44/` (IKEv2 up, VIP, routes, V20, charon crash passed vs OrbStack container; ESP data and AS not); Gateway pin reverted after kill -9 (V1; L2 fakes are local → pin skipped) | V1,V20,V34,I.ci |
 | T46 | . | GUI SAML browser-first: GP own prelogin with browser flag → default browser → `globalprotectcallback:` bound to one open GP SAML prompt (none / several → `?`); Forti `redirect=1` → `http://127.0.0.1:8020/?id=` → `/remote/saml/auth_id` → `SVPNCOOKIE` (Profile flag `?`, GUI-side pin trust `?`; flow from memory, verify vs source/Gateway); Linux argv callback exposure mitigation; fallback = T32 window | V32,I.profile,I.api |
 | T45 | . | L0 flake on macOS (pre-T29): `child::tests::swapped_numbers_do_not_clobber` child dies with SIGKILL (wait status 9, no output); 10 of 60 runs at 49d3736, 18 of 60 with T29 changes; 2026-12-06 same signature on `child::tests::fds_reach_child_at_target_numbers` (same `run` helper): 1 failure in 3 full workspace runs, 0 of 40 runs of the module alone → at least 2 tests hit, maybe every test through `run`; seen only in full workspace runs so far (cause unknown; not T43's dash "Bad fd number"); find cause, no retry/skip | I.ci |
