@@ -51,8 +51,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; m
 
 .saved { display: flex; align-items: center; gap: 6px; margin: -6px 0 12px; font-size: 12px; color: var(--fg2); }
 .saved:empty { display: none; }
-.saved::before { content: ""; width: 12px; height: 12px; border-radius: 3px; background: currentColor; opacity: .35;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 5V3.6a3 3 0 0 1 6 0V5h.6c.5 0 .9.4.9.9v4.2c0 .5-.4.9-.9.9H2.4a.9.9 0 0 1-.9-.9V5.9c0-.5.4-.9.9-.9zm1.3 0h3.4V3.6a1.7 1.7 0 0 0-3.4 0z'/%3E%3C/svg%3E") center/contain no-repeat; opacity: .7; }
+.saved::before { content: ""; width: 12px; height: 12px; background: currentColor; opacity: .7;
+  -webkit-mask: url("lock.svg") center/contain no-repeat; mask: url("lock.svg") center/contain no-repeat; }
 
 .callout { border-radius: 8px; padding: 8px 11px; margin: 0 0 14px; font-size: 12.5px; }
 .callout.error { background: var(--error-bg); color: var(--error); }
