@@ -15,6 +15,11 @@ function listed(xs) {
   return xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 }
 
+// Mid-sentence: "Password" → "password"; a label with more capitals ("PIN") stays.
+function inSentence(s) {
+  return s.slice(1) === s.slice(1).toLowerCase() ? s[0].toLowerCase() + s.slice(1) : s;
+}
+
 function sentence(s) {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
 }
@@ -46,7 +51,7 @@ async function load() {
   $("login-help").hidden = !v.login_url;
   $("refused").textContent = v.refused || "";
   $("refused").hidden = !v.refused;
-  $("saved").textContent = v.saved.length ? sentence(listed(v.saved)) + " saved in keychain" : "";
+  $("saved").textContent = v.saved.length ? sentence(listed(v.saved.map(inSentence))) + " saved in keychain" : "";
   $("fields").replaceChildren(...(v.refused ? [] : v.fields.map(field)));
   $("p12").hidden = true;
   $("save-row").hidden = !v.offer_save;

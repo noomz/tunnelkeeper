@@ -394,6 +394,8 @@ mod tests {
                 "document.write",
                 "eval(",
                 "onclick=",
+                // The CSP (default-src 'self') blocks data: URLs, CSS images included.
+                "data:",
             ];
             for b in bad {
                 assert!(!t.contains(b), "{b}");
