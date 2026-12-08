@@ -91,6 +91,8 @@ package_tunnelkeeper-gui-bin() {
   # Icons go into the hicolor theme.
   depends=("tunnelkeeper-bin=${pkgver}" glibc libgcc glib2 dbus gtk3 gdk-pixbuf2 cairo pango webkit2gtk-4.1 libsoup3
     libayatana-appindicator hicolor-icon-theme)
+  # "Website" in the About window runs /usr/bin/xdg-open; without it the window shows the address (T51).
+  optdepends=('xdg-utils: open the project website from the About window')
   provides=(tunnelkeeper-gui)
   conflicts=(tunnelkeeper-gui)
   # An admin's edit (or removal of the login start) survives upgrades.

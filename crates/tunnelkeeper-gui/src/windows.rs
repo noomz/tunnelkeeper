@@ -328,19 +328,29 @@ pub fn about_view(app: AppHandle) -> String {
 /// Where "Website" goes: fixed here, never taken from the page.
 const SITE: &str = "https://github.com/noomz/tunnelkeeper";
 
-/// Opens the project site in the user's browser, through the OS opener at its fixed path.
+/// The OS opener, at its fixed path. Linux: `xdg-utils`, only recommended by the packages (T51).
+const OPENER: &str = if cfg!(target_os = "macos") {
+    "/usr/bin/open"
+} else {
+    "/usr/bin/xdg-open"
+};
+
+/// Opens the project site in the user's browser. Err carries the URL, for the page to show when
+/// the opener cannot start (Linux without `xdg-utils`).
 #[tauri::command]
-pub fn about_site() {
-    let opener = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "/usr/bin/xdg-open"
-    };
-    match std::process::Command::new(opener).arg(SITE).spawn() {
-        // Reaped off the command thread; the opener exits at once.
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(e) => eprintln!("about: {opener}: {e}"),
-    }
+pub fn about_site() -> Result<(), String> {
+    open_with(OPENER, SITE).map_err(|e| {
+        eprintln!("about: {OPENER}: {e}");
+        SITE.to_owned()
+    })
+}
+
+/// Starts `opener url`; only a failure to start counts. Never waits on it: `xdg-open` can stay
+/// until the browser it started exits (§C.gui), so the child is reaped off the command thread.
+fn open_with(opener: &str, url: &str) -> std::io::Result<()> {
+    let mut child = std::process::Command::new(opener).arg(url).spawn()?;
+    drop(std::thread::spawn(move || child.wait()));
+    Ok(())
 }
 
 #[tauri::command]
@@ -374,6 +384,7 @@ pub fn fit_window(window: WebviewWindow, height: f64) {
 
 #[cfg(test)]
 mod tests {
+    use super::{open_with, SITE};
     use std::collections::BTreeMap;
 
     /// V32: the SAML window (`saml-*`) is reached by no capability: no command, no core or plugin
@@ -434,6 +445,16 @@ mod tests {
 
     /// Prompt text comes from Gateways: pages never parse it as HTML, and the CSP allows no inline
     /// script.
+    /// T51 (a): an opener that cannot start is an error (the page then shows the URL), not a
+    /// silent no-op; one that starts is enough, whatever it does next.
+    #[test]
+    fn about_site_reports_missing_opener() {
+        assert!(open_with("/nonexistent/xdg-open", SITE).is_err());
+        assert!(open_with("/usr/bin/true", SITE).is_ok());
+        let js = include_str!("../ui/about.js");
+        assert!(js.contains("catch"), "about.js shows the URL when about_site fails");
+    }
+
     #[test]
     fn pages_render_text_only() {
         let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
