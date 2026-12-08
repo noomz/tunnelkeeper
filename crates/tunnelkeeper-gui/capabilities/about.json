@@ -1,0 +1,13 @@
+{
+  "identifier": "about",
+  "description": "The About window: version, non-affiliation note (§C.lic), link to the project site.",
+  "windows": [
+    "about-*"
+  ],
+  "permissions": [
+    "allow-about-view",
+    "allow-about-site",
+    "allow-close-window",
+    "allow-fit-window"
+  ]
+}

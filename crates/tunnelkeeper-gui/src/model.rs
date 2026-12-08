@@ -160,6 +160,7 @@ pub enum Click {
     Prompt(String),
     Forget(String),
     StartAtLogin,
+    About,
     Quit,
     /// macOS setup guide (T33).
     MoveToApplications,
@@ -176,6 +177,7 @@ impl Click {
             Self::Prompt(p) => format!("prompt:{p}"),
             Self::Forget(p) => format!("forget:{p}"),
             Self::StartAtLogin => "login".into(),
+            Self::About => "about".into(),
             Self::Quit => "quit".into(),
             Self::MoveToApplications => "move".into(),
             Self::Register => "register".into(),
@@ -187,6 +189,7 @@ impl Click {
     pub fn parse(id: &str) -> Option<Self> {
         match id {
             "login" => return Some(Self::StartAtLogin),
+            "about" => return Some(Self::About),
             "quit" => return Some(Self::Quit),
             "move" => return Some(Self::MoveToApplications),
             "register" => return Some(Self::Register),
@@ -248,6 +251,7 @@ pub fn menu(
             Click::InstallCli,
         ));
     }
+    rows.push(Row::Item("About Tunnelkeeper".into(), Click::About));
     rows.push(Row::Item("Quit Tunnelkeeper".into(), Click::Quit));
     rows
 }
@@ -683,6 +687,31 @@ mod tests {
         assert!(has(sub(&rows, "gone: up"), &disconnect));
     }
 
+    /// T50 (§C.lic): the way to the non-affiliation note is in the menu whatever the Daemon's state,
+    /// just above Quit.
+    #[test]
+    fn menu_has_about_in_every_state() {
+        let live = mirror(vec![], vec![]);
+        let states: [(Link, Option<&Mirror>); 4] = [
+            (Link::Up, Some(&live)),
+            (Link::Up, None),
+            (Link::Down(None), None),
+            (Link::NoDaemon, None),
+        ];
+        for (link, m) in states {
+            let rows = menu(&link, m, None, &Extras::default());
+            let n = rows.len();
+            assert_eq!(
+                rows[n - 2..],
+                [
+                    Row::Item("About Tunnelkeeper".into(), Click::About),
+                    Row::Item("Quit Tunnelkeeper".into(), Click::Quit),
+                ],
+                "{link:?}"
+            );
+        }
+    }
+
     #[test]
     fn menu_shows_prompts_and_warnings() {
         let mut t = tunnel(1, "corp", S::NeedsInput);
@@ -832,6 +861,7 @@ mod tests {
             Click::Prompt("p1.2".into()),
             Click::Forget("x".into()),
             Click::StartAtLogin,
+            Click::About,
             Click::Quit,
             Click::MoveToApplications,
             Click::Register,
