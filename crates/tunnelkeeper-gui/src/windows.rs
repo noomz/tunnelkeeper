@@ -1,5 +1,5 @@
 //! Prompt and "forget" windows: small local pages that reach the app only through the commands
-//! below, which the app ACL grants to `prompt-*` and `forget-*` windows alone (§C.gui, V32).
+//! below, which the app ACL grants per window kind (`capabilities/`; §C.gui, V32).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -195,6 +195,20 @@ pub fn closed(app: &AppHandle, label: &str) {
     lock(&st.results).remove(label);
 }
 
+/// About (T50, §C.lic non-affiliation note): one window; a second click brings it forward.
+pub fn open_about(app: &AppHandle) {
+    let open_now = app
+        .webview_windows()
+        .into_iter()
+        .find(|(l, _)| l.starts_with("about-"));
+    match open_now {
+        Some((_, w)) => {
+            let _ = w.set_focus();
+        }
+        None => open(app, label("about"), "about.html"),
+    }
+}
+
 /// Shows the result of something the user clicked, when no notification can carry it (T33).
 #[cfg(target_os = "macos")]
 pub fn open_result(app: &AppHandle, title: String, text: String) {
@@ -284,6 +298,30 @@ pub fn result_view(window: WebviewWindow, st: State<'_, Windows>) -> Option<(Str
     lock(&st.results).get(window.label()).cloned()
 }
 
+/// The app version, for the About window.
+#[tauri::command]
+pub fn about_view(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Where "Website" goes: fixed here, never taken from the page.
+const SITE: &str = "https://github.com/noomz/tunnelkeeper";
+
+/// Opens the project site in the user's browser, through the OS opener at its fixed path.
+#[tauri::command]
+pub fn about_site() {
+    let opener = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "/usr/bin/xdg-open"
+    };
+    match std::process::Command::new(opener).arg(SITE).spawn() {
+        // Reaped off the command thread; the opener exits at once.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => eprintln!("about: {opener}: {e}"),
+    }
+}
+
 #[tauri::command]
 pub fn close_window(window: WebviewWindow) {
     let _ = window.destroy();
@@ -336,8 +374,8 @@ mod tests {
         assert!(super::label("saml").starts_with("saml-"));
     }
 
-    /// Only the prompt, forget, move and result windows get commands, and only their own; no core or
-    /// plugin permission.
+    /// Only the prompt, forget, move, result and about windows get commands, and only their own; no
+    /// core or plugin permission.
     #[test]
     fn commands_are_granted_to_own_windows_only() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
@@ -364,6 +402,10 @@ mod tests {
             (
                 r#"["result-*"]"#.to_owned(),
                 r#"["allow-result-view","allow-close-window","allow-fit-window"]"#.to_owned(),
+            ),
+            (
+                r#"["about-*"]"#.to_owned(),
+                r#"["allow-about-view","allow-about-site","allow-close-window","allow-fit-window"]"#.to_owned(),
             ),
         ]);
         assert_eq!(got, want);
@@ -402,6 +444,19 @@ mod tests {
             }
         }
         assert!(pages > 0, "no page read");
+        // §C.lic: the app carries the non-affiliation note (T50).
+        let about = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/about.html"),
+        )
+        .unwrap();
+        for s in [
+            "not affiliated",
+            "Fortinet",
+            "Palo Alto Networks",
+            "OpenVPN Inc.",
+        ] {
+            assert!(about.contains(s), "about.html: {s}");
+        }
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let csp = conf["app"]["security"]["csp"].as_str().unwrap();

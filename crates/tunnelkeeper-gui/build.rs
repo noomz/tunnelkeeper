@@ -9,6 +9,8 @@ fn main() {
         "move_confirm",
         "move_quit",
         "result_view",
+        "about_view",
+        "about_site",
         "close_window",
         "fit_window",
     ]);

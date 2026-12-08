@@ -35,6 +35,8 @@ body { margin: 0; padding: 20px 22px 18px; -webkit-user-select: none; user-selec
 h1 { font-size: 14px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
 .sub { margin: 2px 0 0; color: var(--fg2); font-size: 12px; }
 p { margin: 0 0 10px; }
+.fine { font-size: 12px; color: var(--fg2); margin: 0 0 8px; }
+.rule { border: 0; border-top: 1px solid var(--sep); margin: 14px 0 12px; }
 
 label { display: block; margin: 0 0 12px; }
 label > span { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 500; color: var(--fg2); }

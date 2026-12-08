@@ -92,6 +92,8 @@ fn main() {
             windows::move_confirm,
             windows::move_quit,
             windows::result_view,
+            windows::about_view,
+            windows::about_site,
             windows::close_window,
             windows::fit_window,
         ])

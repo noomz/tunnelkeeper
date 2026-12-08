@@ -80,6 +80,7 @@ fn click(app: &AppHandle, tx: &mpsc::UnboundedSender<Cmd>, c: Click) {
         Click::Prompt(p) => send(Cmd::OpenPrompt(PromptId(p))),
         Click::Forget(p) => windows::open_forget(app, &p),
         Click::StartAtLogin => toggle_login(app),
+        Click::About => windows::open_about(app),
         Click::Quit => app.exit(0),
         Click::MoveToApplications => windows::open_move(app),
         #[cfg(target_os = "macos")]
