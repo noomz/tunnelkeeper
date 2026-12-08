@@ -1,0 +1,60 @@
+# Development
+
+## Build and test
+
+You need Rust 1.89 or later. On Ubuntu 24.04 the tray app also needs the packages that `ci/tauri_linux_deps.sh` installs.
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+`cargo test` runs level L0: unit tests and Daemon tests against an in-memory platform and scripted fake Engines. It needs no root and changes nothing on your machine.
+
+The other levels:
+
+| Level | What it runs | How |
+|---|---|---|
+| L1 | The real Daemon and bundled Engines against stand-in Gateways in containers. Linux, root. | `ci/l1/run.sh` |
+| L2 | The same idea on macOS, under launchd. Root. | `ci/l2/local.sh` (in a throwaway Tart VM) |
+
+L1 and L2 change routes and DNS. Run them on a throwaway machine or VM, not on the machine you work on.
+
+Before you open a pull request, run what the `lint` job in `.github/workflows/pr.yml` runs: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the `ci/*_check.sh` scripts.
+
+Commits need a `Signed-off-by` line that matches the author: `git commit -s`.
+
+## Signing identity on macOS
+
+On macOS the Daemon starts an Engine only when the Engine is signed with the same certificate as the Daemon itself. An unsigned or ad-hoc signed Daemon refuses every Engine. This is why a plain `cargo build` cannot bring up a Tunnel on macOS: the tests cover it, a real connection needs a signed build.
+
+A release is signed with a Developer ID certificate, which is not in this repository. For development, one self-signed code-signing certificate for every binary is enough.
+
+`ci/l2/sign.sh` creates such a certificate in a temporary keychain, runs one command with it, and deletes the keychain afterwards:
+
+```sh
+TK_NO_TIMESTAMP=1 ci/l2/sign.sh /tmp/tk-sign --run packaging/macos/build.sh
+```
+
+It needs an Apple Silicon Mac, `cargo install tauri-cli --version 2.12.5 --locked`, Python 3.11 or later, and the `gh` command signed in (it downloads the Engine bundle from this repository's releases).
+
+This builds `target/release/macos/Tunnelkeeper.app` and a `.dmg` that is not notarized. macOS Gatekeeper does not accept a self-signed app on first open: use it on a development machine or VM only.
+
+Notes:
+
+- `sign.sh` does not touch your keychain search list unless you set `TK_L2_KEYCHAIN_SEARCH=1`. Set that only on a throwaway machine (CI does), where `codesign` cannot find the identity without it.
+- To sign with an identity you already have, set `TK_SIGN_IDENTITY` (and `TK_SIGN_KEYCHAIN` if needed) and run `packaging/macos/build.sh` directly. Its header lists every variable.
+- Never commit an identity name, a team ID or a notarization profile.
+
+On Linux there is no signature: the Daemon checks that each Engine file and its directories are owned by root and not writable by others, and a packaged build also checks each Engine's SHA-256.
+
+## Engines
+
+The Engines (OpenVPN, OpenConnect, strongSwan's charon) are built by the `engines` workflow from the pinned sources in `engines/` and published as a bundle. Package builds fetch that bundle and check it against `packaging/engines.sha256`; they never rebuild it.
+
+## Where things are
+
+- `SPEC.md` and `spec/`: the specification the code is built against.
+- `GLOSSARY.md`: the project's vocabulary.
+- `docs/adr/`: architecture decisions.
+- `crates/`: the Rust workspace. `packaging/`: macOS, Linux and release scripts. `ci/`: checks and test runners.
