@@ -384,7 +384,7 @@ pub fn fit_window(window: WebviewWindow, height: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{open_with, SITE};
+    use super::{SITE, open_with};
     use std::collections::BTreeMap;
 
     /// V32: the SAML window (`saml-*`) is reached by no capability: no command, no core or plugin
@@ -452,7 +452,10 @@ mod tests {
         assert!(open_with("/nonexistent/xdg-open", SITE).is_err());
         assert!(open_with("/usr/bin/true", SITE).is_ok());
         let js = include_str!("../ui/about.js");
-        assert!(js.contains("catch"), "about.js shows the URL when about_site fails");
+        assert!(
+            js.contains("catch"),
+            "about.js shows the URL when about_site fails"
+        );
     }
 
     #[test]
