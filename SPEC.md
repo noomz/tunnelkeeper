@@ -78,7 +78,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V36: Profile `server_cert_sha256` set → Engine accepts only a Gateway whose SPKI SHA-256 equals it: no CA fallback, no prefix match, no trust-on-first-use. test: `servercert_pin_spki` (L0 argv + L1 openconnect fake server: other key refused, same key with new cert accepted).
 - V37: Answer bound for an Engine control line (openvpn mgmt, openconnect stdin) holding CR, LF or NUL → refused, never written; Tunnel fails. test: `answer_line_injection` (L0; openvpn side `quoting`).
 - V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform + L1 kill -TERM + L2 `launchctl bootout`).
-- V39: Every local window (prompt, forget, move, result) loads its own page, whatever other local or SAML windows are open in the GUI. test: `local_windows_load_together` (GUI run on Ubuntu 24.04 + macOS: prompt open, then Forget; both render their page; pending T49).
+- V39: Every local window (prompt, forget, move, result, about) loads its own page, whatever other local or SAML windows are open in the GUI, and whichever was opened or closed before. test: `local_windows_load_together` (manual GUI run, 2026-12-08: About, then Forget beside it, both closed, each again, on Ubuntu 24.04; About + Forget together on macOS 27.2; with a prompt window and with a SAML window first: pending T51).
 
 ## §T — tasks
 
