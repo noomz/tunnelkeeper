@@ -1,0 +1,149 @@
+//! L2 (local macOS 27 only, ci/l2/local.sh): charon (bundled) vs the L1
+//! strongSwan IKEv2 responder in a container, through the uplink router.
+//! Root; not part of the hosted run.
+#![cfg(target_os = "macos")]
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use tunnelkeeper_api::wire::{Engine, EngineState, Event, FailReason, TunnelState};
+use tunnelkeeper_l1::cmd::{output, run};
+use tunnelkeeper_l1::drive::{Answers, Driver};
+use tunnelkeeper_l1::journal;
+use tunnelkeeper_l2::daemon::STATE;
+use tunnelkeeper_l2::{Lab, host};
+use tunnelkeeper_platform::Applied;
+
+const USER: &str = "alice";
+const PASS: &str = "l2-secret-Ev2mK8rT";
+const PSK: &str = "l2-psk-Wd4nB6yQ";
+const UP: Duration = Duration::from_secs(45);
+
+fn profile(gw: &str, remote_id: &str, routes: &[&str], domain: &str) -> String {
+    let routes: Vec<String> = routes.iter().map(|r| format!("\"{r}\"")).collect();
+    format!(
+        "version = 1\nprotocol = \"ipsec\"\ngateway = \"{gw}\"\nroutes = [{}]\n\
+         dns_domains = [\"{domain}\"]\n[ipsec]\nike = \"v2\"\nauth = \"psk+eap\"\n\
+         ike_proposals = [\"aes256-sha256-ecp256\"]\nesp_proposals = [\"aes256-sha256\"]\n\
+         remote_id = \"{remote_id}\"\n",
+        routes.join(", "),
+    )
+}
+
+fn creds() -> Answers {
+    Answers::new(&[("psk", PSK), ("username", USER), ("password", PASS)])
+}
+
+fn tuns() -> Vec<String> {
+    journal::live(Path::new(STATE))
+        .into_iter()
+        .filter_map(|a| match a {
+            Applied::Tun { name } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Up: VIP + route + split DNS, and traffic through ESP to a host behind
+/// the Gateway (kernel SPD matches by VIP source, §C.arch). The pin is real
+/// here: the Gateway is not local.
+#[tokio::test]
+#[ignore = "L2: root, local"]
+async fn ikev2_psk_eap_up() {
+    let (lab, gw) = Lab::remote();
+    let base = lab.state();
+    let mut d = Driver::with_client(lab.daemon.client().await);
+    d.put_profile(
+        "v2",
+        &profile(&gw, "gw.l1.test", &["10.10.0.0/24"], "corp.test"),
+    )
+    .await;
+    let id = d.connect("v2").await;
+    d.until_state(&id, &creds(), UP, TunnelState::Up).await;
+    let t = tuns();
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(host::route_dev("10.10.0.7").as_deref(), Some(t[0].as_str()));
+    let ifc = run("ifconfig", &[&t[0]]);
+    assert!(ifc.contains("inet 10.20.0."), "VIP from the pool: {ifc}");
+    let ping = output("ping", &["-c", "2", "-t", "6", "10.10.0.1"]);
+    assert!(
+        ping.status.success(),
+        "no traffic through the IPsec tunnel: {}",
+        String::from_utf8_lossy(&ping.stdout)
+    );
+    d.disconnect(&id).await;
+    d.until_removed(&id, Duration::from_secs(15)).await;
+    lab.until_state(&base, Duration::from_secs(10));
+}
+
+/// V20: a route outside the negotiated selectors fails the Tunnel.
+#[tokio::test]
+#[ignore = "L2: root, local"]
+async fn routes_outside_policy() {
+    let (lab, gw) = Lab::remote();
+    let base = lab.state();
+    let mut d = Driver::with_client(lab.daemon.client().await);
+    let p = profile(
+        &gw,
+        "gw.l1.test",
+        &["10.10.0.0/24", "10.99.0.0/24"],
+        "corp.test",
+    );
+    d.put_profile("v2", &p).await;
+    let id = d.connect("v2").await;
+    let t = d
+        .until(&id, &creds(), UP, |t| t.state == TunnelState::Failed)
+        .await;
+    assert_eq!(t.reason, Some(FailReason::RoutesOutsidePolicy), "{t:?}");
+    assert!(!d.states(&id).contains(&TunnelState::Up));
+    lab.until_state(&base, Duration::from_secs(10));
+}
+
+/// V34: charon crash -> every Tunnel on it `engine_crashed`, one event.
+#[tokio::test]
+#[ignore = "L2: root, local"]
+async fn charon_crash_fails_all_its_tunnels() {
+    let (lab, gw) = Lab::remote();
+    let base = lab.state();
+    let mut d = Driver::with_client(lab.daemon.client().await);
+    d.put_profile(
+        "a",
+        &profile(&gw, "gw.l1.test", &["10.10.0.0/24"], "corp.test"),
+    )
+    .await;
+    d.put_profile(
+        "b",
+        &profile(&gw, "gw2.l1.test", &["10.11.0.0/24"], "other.test"),
+    )
+    .await;
+    let a = d.connect("a").await;
+    d.until_state(&a, &creds(), UP, TunnelState::Up).await;
+    let b = d.connect("b").await;
+    d.until_state(&b, &creds(), UP, TunnelState::Up).await;
+    let charon = lab.daemon.engines_named("charon");
+    assert_eq!(charon.len(), 1, "one charon for both: {charon:?}");
+    run("kill", &["-9", &charon[0].0.to_string()]);
+    for id in [&a, &b] {
+        let t = d
+            .until(id, &Answers::default(), Duration::from_secs(10), |t| {
+                t.state == TunnelState::Failed
+            })
+            .await;
+        assert_eq!(t.reason, Some(FailReason::EngineCrashed), "{t:?}");
+    }
+    let crashes: Vec<_> = d
+        .history
+        .iter()
+        .filter_map(|e| match e {
+            Event::Engine {
+                engine: Engine::Charon,
+                state: EngineState::Crashed,
+                tunnels,
+            } => Some(tunnels.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(crashes, [2], "one event lists both");
+    lab.until_state(&base, Duration::from_secs(10));
+}
