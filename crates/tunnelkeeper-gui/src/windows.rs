@@ -73,13 +73,20 @@ fn open(app: &AppHandle, label: String, page: &'static str) {
             .center()
             .focused(true)
             .always_on_top(true)
-            .incognito(true)
             // Local pages only, whatever happens inside one.
             .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"));
         #[cfg(target_os = "macos")]
         let b = b
+            .incognito(true)
             .title_bar_style(tauri::TitleBarStyle::Transparent)
             .hidden_title(true);
+        // Linux (B44): an incognito webview gets a WebKit context of its own, but the runtime
+        // registers the `tauri:` / `ipc:` handlers once per data directory and keeps that record
+        // for the life of the app, so only the first incognito window could load a page. Local
+        // windows share one context instead, under its own data directory: SAML windows
+        // (incognito, default directory) can then never take the registration.
+        #[cfg(target_os = "linux")]
+        let b = b.data_directory(local_data_dir(&app2));
         match b.build() {
             Ok(w) => show_anyway(w),
             Err(e) => eprintln!("window {label}: {e}"),
@@ -87,6 +94,20 @@ fn open(app: &AppHandle, label: String, page: &'static str) {
     });
     if let Err(e) = r {
         eprintln!("window: {e}");
+    }
+}
+
+/// Where WebKitGTK keeps the data of the local windows' shared context: the session's runtime
+/// directory (tmpfs, this user only, gone at logout), so nothing a page holds outlives the session.
+#[cfg(target_os = "linux")]
+fn local_data_dir(app: &AppHandle) -> std::path::PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(d) if !d.is_empty() => std::path::PathBuf::from(d).join("tunnelkeeper-gui/webkit"),
+        _ => app
+            .path()
+            .app_cache_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("tunnelkeeper-gui"))
+            .join("webkit"),
     }
 }
 
