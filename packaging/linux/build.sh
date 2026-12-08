@@ -190,12 +190,13 @@ root() { # <pkg> <paths>… → package root with its files, copyright, changelo
   install -m 0644 "$repo/packaging/linux/debian/$pkg.lintian-overrides" "$r/usr/share/lintian/overrides/$pkg"
 }
 
-control() { # <pkg> <depends> <description…>
-  local pkg=$1 deps=$2 r=$work/$1
-  shift 2
+control() { # <pkg> <depends> <recommends> <description…>
+  local pkg=$1 deps=$2 recs=$3 r=$work/$1
+  shift 3
   {
     printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: %s\n' "$pkg" "$pkg_version" "$arch" "$maintainer"
     printf 'Installed-Size: %s\nDepends: %s\n' "$(du -sk --apparent-size --exclude=DEBIAN "$r" | cut -f1)" "$deps"
+    [ -z "$recs" ] || printf 'Recommends: %s\n' "$recs"
     printf 'Section: net\nPriority: optional\nHomepage: %s\nDescription: %s\n' "$homepage" "$1"
     shift
     printf ' %s\n' "$@"
@@ -211,7 +212,7 @@ cli_bins=("$stage/usr/bin/tunnelkeeper" "$stage"/usr/libexec/tunnelkeeper/*)
 cli_deps=$(shlibdeps tunnelkeeper "${cli_bins[@]}")
 linkage_check "$cli_deps" "${cli_bins[@]}"
 # postinst creates the socket group with addgroup (adduser) or groupadd (passwd); not linkage, so after the check.
-control tunnelkeeper "$cli_deps, adduser | passwd" "VPN tunnel manager: Daemon, CLI and bundled Engines" \
+control tunnelkeeper "$cli_deps, adduser | passwd" "" "VPN tunnel manager: Daemon, CLI and bundled Engines" \
   "Tunnelkeeper runs OpenVPN, OpenConnect (GlobalProtect, AnyConnect) and IPsec" \
   "tunnels from one root Daemon (systemd unit) and a CLI. The OpenVPN," \
   "OpenConnect and strongSwan charon Engines ship in /usr/libexec/tunnelkeeper" \
@@ -226,7 +227,8 @@ linkage_check "$gui_deps" "$stage/usr/bin/tunnelkeeper-gui"
 so=libayatana-appindicator3.so.1
 grep -qaF "$so" "$stage/usr/bin/tunnelkeeper-gui" || die "tunnelkeeper-gui no longer names $so: recheck the tray Depends"
 tray=$(owner "$(ldconfig -p | awk -v s="$so" '$1 == s { print $NF; exit }')" | head -1 | cut -d: -f1)
-control tunnelkeeper-gui "tunnelkeeper (= $pkg_version), $gui_deps, $tray" "VPN tunnel manager: tray GUI" \
+# "Website" in the About window runs /usr/bin/xdg-open; without it the window shows the address (T51).
+control tunnelkeeper-gui "tunnelkeeper (= $pkg_version), $gui_deps, $tray" xdg-utils "VPN tunnel manager: tray GUI" \
   "Per-user tray app for the Tunnelkeeper Daemon: connect and disconnect tunnels," \
   "answer prompts and complete SAML logins (GlobalProtect callback links). Starts" \
   "at login through /etc/xdg/autostart."

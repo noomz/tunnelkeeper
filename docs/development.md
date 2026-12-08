@@ -45,6 +45,7 @@ Notes:
 - `sign.sh` does not touch your keychain search list unless you set `TK_L2_KEYCHAIN_SEARCH=1`. Set that only on a throwaway machine (CI does), where `codesign` cannot find the identity without it.
 - To sign with an identity you already have, set `TK_SIGN_IDENTITY` (and `TK_SIGN_KEYCHAIN` if needed) and run `packaging/macos/build.sh` directly. Its header lists every variable.
 - Never commit an identity name, a team ID or a notarization profile.
+- `sign.sh` makes a new certificate on every run. Replacing an installed self-signed (or ad-hoc) build with one signed by another certificate turns the Daemon's Login Items entry off: macOS identifies an app that has no team ID by its certificate, sees a new app, and marks the entry as not allowed. Until the entry is turned on again, `launchctl print system/space.noomz.tunnelkeeper.daemon` shows `spawn failed` and `last exit code = 78: EX_CONFIG`. The menu shows "Almost done…": choose "Open Login Items…" and turn Tunnelkeeper on, and the Daemon starts. A Developer ID build is identified by its team, so a renewed release certificate does not do this.
 
 On Linux there is no signature: the Daemon checks that each Engine file and its directories are owned by root and not writable by others, and a packaged build also checks each Engine's SHA-256.
 
