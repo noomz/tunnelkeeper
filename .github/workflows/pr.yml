@@ -45,6 +45,8 @@ jobs:
         run: ci/release_assets_test.sh
       - name: release_engine_sources_test
         run: ci/release_engine_sources_test.sh
+      - name: release_workflow_test
+        run: ci/release_workflow_test.sh
       - id: cargo_about
         run: echo "version=$(packaging/release/licenses.sh --cargo-about-version)" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
