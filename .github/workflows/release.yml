@@ -5,7 +5,9 @@ name: release
 #     attested. The notarized dmg is then built off CI (packaging/macos/build.sh, TK_NOTARY_PROFILE) and
 #     uploaded to the draft by hand: the Developer ID never reaches GitHub.
 #   workflow_dispatch from the tag (gh workflow run release.yml --ref v<version> -f tag=v<version>):
-#     finalize = check the draft, write + attest SHA256SUMS, publish.
+#     finalize = check the draft, write + attest SHA256SUMS, upload it to the draft; then publish only with
+#     -f dry_run=false. The default dry run checks everything on the real tag and leaves the draft a draft:
+#     with immutable releases a published release locks its tag for good, a draft can still be deleted.
 #     A re-run after a partial finalize needs no manual step: a SHA256SUMS already on the draft is deleted
 #     before any check and written again from the checked assets; publish waits until the draft,
 #     downloaded again, is byte for byte what this run checked and attested (assets.sh same).
@@ -26,6 +28,11 @@ on:
         description: Release tag (v<workspace version>); run the workflow from that tag
         required: true
         type: string
+      dry_run:
+        description: Check, attest and upload SHA256SUMS, but leave the release a draft (false = publish)
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -267,7 +274,7 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/SHA256SUMS
-      - name: publish
+      - name: upload_sha256sums
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -277,5 +284,13 @@ jobs:
           gh release download "$TAG" --dir final
           packaging/release/assets.sh verify "$VERSION" final
           packaging/release/assets.sh same dist final
+      - name: dry_run
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "::notice::dry run: $TAG checked and left a draft; publish with gh workflow run release.yml --ref $TAG -f tag=$TAG -f dry_run=false"
+      # The only step that publishes (ci/release_workflow_test.sh).
+      - name: publish
+        if: ${{ !inputs.dry_run }}
+        run: |
           # Not a pre-release: the cask's livecheck github_latest skips pre-releases.
           gh release edit "$TAG" --draft=false --prerelease=false --latest
