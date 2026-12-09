@@ -32,6 +32,7 @@ A label goes away after the first report of a working Tunnel against a real Gate
 
 ```sh
 brew tap noomz/tunnelkeeper https://github.com/noomz/tunnelkeeper
+brew trust noomz/tunnelkeeper
 brew install --cask tunnelkeeper
 ```
 
