@@ -1,0 +1,14 @@
+Origin: tunnelkeeper
+Label: tunnelkeeper
+Suite: stable
+Codename: stable
+Date: Wed, 09 Dec 2026 08:30:02 UTC
+Architectures: amd64 arm64
+Components: main
+SHA256:
+ b7b97755b77b25c12ce6845f855c2d9ea5b95c1315532134e9f63050ebd35130             1926 main/binary-amd64/Packages
+ 812e4ec7bea7bfdcf8891c93fa83e35fbd6165bbae163f45247eb676c1f32c0a              974 main/binary-amd64/Packages.gz
+ 085f8799f3ab1a3e61a4d0fc8b42d704f2f59c63982c9744a25e6c7dc86f2300             1052 main/binary-amd64/Packages.xz
+ 20ea40b1d85b7c52925fa693c5427314f5e504340a79e13c8c3c45b01dc8c9b0             1985 main/binary-arm64/Packages
+ c2b890d54776e48628fccbf493dbbf38cc2854a0057fe0851c363fba4a8e0543              994 main/binary-arm64/Packages.gz
+ 32e161bbf8974a142e430ef59fe7d42c4f86f3ce2e02a224fd8158f51824282b             1072 main/binary-arm64/Packages.xz
