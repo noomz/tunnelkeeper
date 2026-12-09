@@ -31,9 +31,9 @@ options=(!strip !debug)
 source=(tunnelkeeper.sysusers)
 source_x86_64=("tunnelkeeper-${pkgver}-linux-amd64.tar.gz::https://github.com/noomz/tunnelkeeper/releases/download/v${pkgver}/tunnelkeeper-${pkgver}-linux-amd64.tar.gz")
 source_aarch64=("tunnelkeeper-${pkgver}-linux-arm64.tar.gz::https://github.com/noomz/tunnelkeeper/releases/download/v${pkgver}/tunnelkeeper-${pkgver}-linux-arm64.tar.gz")
-sha256sums=('UNSTAMPED')
-sha256sums_x86_64=('UNSTAMPED')
-sha256sums_aarch64=('UNSTAMPED')
+sha256sums=('9f8c07314622d929052c84e433c12b5804433ec70cb95041a8a22fa1184d5d2b')
+sha256sums_x86_64=('e03cca881eb2f155a1f6077fed5f0518d53d4d1ab8ee454d48c8c861bc40a56a')
+sha256sums_aarch64=('a35e28501092486aa0246392b07c0ff1d37611653b34c4af3ff60f704178e885')
 
 _root() {
   case $CARCH in

@@ -2,7 +2,7 @@
 # version + sha256 are stamped from the released dmg by packaging/macos/cask.sh.
 cask "tunnelkeeper" do
   version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "81dd1a63e3d1b0c075bf30e003ccb6f0e6e99f1fef21ced5c7ac67fef942822c"
 
   url "https://github.com/noomz/tunnelkeeper/releases/download/v#{version}/Tunnelkeeper-#{version}-arm64.dmg"
   name "Tunnelkeeper"
