@@ -7,7 +7,7 @@
 #   libcap-ng = GitHub tag archive, sha512 matched Arch PKGBUILD (no configure: autoreconf).
 
 # B146647E45A7B33947AB226B2A2C87D161692D40 OpenSSL <openssl@openssl.org>
-openssl     3.5.9  all   https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz  603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  .asc  LICENSE.txt  Apache-2.0
+openssl     3.5.10 all   https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz  809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  .asc  LICENSE.txt  Apache-2.0
 # 5ED46A6721D365587791E2AA783FCD8E58BCAFBA Mark Adler <madler@alumni.caltech.edu>
 zlib        1.4    all   https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz  02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584  .asc  LICENSE  Zlib
 lz4         1.11.1 all   https://github.com/lz4/lz4/releases/download/v1.11.1/lz4-1.11.1.tar.gz  683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7  -  lib/LICENSE  BSD-2-Clause
