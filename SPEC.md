@@ -67,11 +67,11 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V25: Prompt: first valid answer wins atomically; later answers → `prompt_closed`; answer bound to prompt id. test: `prompt_first_answer_wins` (L0).
 - V26: Ids from an earlier epoch refused; events `seq` strictly rising within epoch; snapshot + subscribe atomic. test: `epoch_seq_rules` (L0).
 - V27: `caps` never change what a Client may do; authorization = socket group + peer uid only. test: `caps_grant_nothing` (L0).
-- V28: Daemon health on macOS judged by socket connect, never `SMAppService.status`. test: GUI checklist item "approval + moved bundle" (L4; pending T39) + view-model test `health_by_socket` (L0).
+- V28: Daemon health on macOS judged by socket connect, never `SMAppService.status`. test: GUI checklist item "approval + moved bundle" (L4) + view-model test `health_by_socket` (L0).
 - V29: Frozen identifiers (§C.pkg) unchanged. test: `identifier_freeze_check` (CI step, `macos_package` job: sources + built bundle Info.plist/Daemon plist/codesign ids vs list; `identifier_freeze_check_test` mutations fail).
 - V30: Every §V id maps to a named test or checklist item. test: `invariant_xref` (CI fails on unmapped id).
 - V31: Daemon never stores one-time answers for replay; mid-life prompt unanswered by deadline → `failed auth_needed`, no retry. test: `unanswered_prompt_fails` (L0).
-- V32: SAML built-in window: non-persistent data store, no JS bridge, https-only except final Gateway redirect; Client checks scheme/origin/redirects; Daemon receives cookie only. test: GUI checklist "SAML window" (L4; pending T39) + `saml_url_checks` (L0).
+- V32: SAML built-in window: non-persistent data store, no JS bridge, https-only except final Gateway redirect; Client checks scheme/origin/redirects; Daemon receives cookie only. test: GUI checklist "SAML window" (L4) + `saml_url_checks` (L0).
 - V33: Keychain items written only after Gateway accepts; rejected saved item marked stale, not deleted; `one_time` never saved. test: `keychain_save_rules` (L0 with fake store).
 - V34: Engine crash → its Tunnel(s) `failed engine_crashed` and routes/DNS reverted at once; charon crash → one `engine` event listing all its Tunnels. test: `engine_crash_cleanup` (L0 + L1).
 - V35: Daemon never touches user-session secret stores (keychain, libsecret). test: `daemon_crate_graph` (CI: `cargo tree -p tunnelkeeper-daemon` contains no `tunnelkeeper-keychain`, no keychain/libsecret crate).
@@ -87,11 +87,10 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (43: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T40 T41 T43 T47 T49 T50) → [spec/T.done.md](spec/T.done.md).
+Done rows (45: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T43 T47 T49 T50) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
-| T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
 | T42 | . | Launcher: refused signal/kill (EPERM etc.) = error: logged loud, Engine kept as running (no exit report while it lives), stop retried; L0 test with a child the Daemon may not signal (B26) | V34,V38,I.engine |
 | T44 | . | L2 local macOS 27: IPsec (V20, V34 charon, ESP data both ways) + openvpn-as vs L1 images on a Gateway host the Mac under test can reach: pick one (bridged Tart, Linux test box, other); start from `.scratch/t44/` (IKEv2 up, VIP, routes, V20, charon crash passed vs OrbStack container; ESP data and AS not); Gateway pin reverted after kill -9 (V1; L2 fakes are local → pin skipped) | V1,V20,V34,I.ci |
 | T46 | . | GUI SAML browser-first: GP own prelogin with browser flag → default browser → `globalprotectcallback:` bound to one open GP SAML prompt (none / several → `?`); Forti `redirect=1` → `http://127.0.0.1:8020/?id=` → `/remote/saml/auth_id` → `SVPNCOOKIE` (Profile flag `?`, GUI-side pin trust `?`; flow from memory, verify vs source/Gateway); Linux argv callback exposure mitigation; fallback = T32 window | V32,I.profile,I.api |

@@ -17,6 +17,8 @@ The other levels:
 |---|---|---|
 | L1 | The real Daemon and bundled Engines against stand-in Gateways in containers. Linux, root. | `ci/l1/run.sh` |
 | L2 | The same idea on macOS, under launchd. Root. | `ci/l2/local.sh` (in a throwaway Tart VM) |
+| L3 | A real FortiGate lab. Optional, manual, only when a licensed FortiGate exists. | [l3-fortigate.md](l3-fortigate.md) |
+| L4 | One run against a real FortiGate (KWI) with the bundled charon, plus the GUI checklist. Manual, per release. | [l4-kwi.md](l4-kwi.md), [gui-checklist.md](gui-checklist.md) |
 
 L1 and L2 change routes and DNS. Run them on a throwaway machine or VM, not on the machine you work on.
 
