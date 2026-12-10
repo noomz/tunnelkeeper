@@ -87,11 +87,10 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Done rows (42: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T40 T41 T43 T47 T49 T50) → [spec/T.done.md](spec/T.done.md).
+Done rows (43: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T40 T41 T43 T47 T49 T50) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
-| T37 | . | Weekly OSV/advisory scan over `engines.lock` → issue | I.ci |
 | T38 | . | Gate openconnect OpenSSL backend: fake servers (L1); Forti SSL DTLS unverified until L3 lab or first user report. Fail → GnuTLS build | I.engine |
 | T39 | . | Optional L3 checklist doc (real FortiGate: IKEv1, IKEv2 `psk+eap`, Forti SSL DTLS) + L4 KWI runbook with bundled charon + GUI manual checklist | V28,V32,I.ci |
 | T42 | . | Launcher: refused signal/kill (EPERM etc.) = error: logged loud, Engine kept as running (no exit report while it lives), stop retried; L0 test with a child the Daemon may not signal (B26) | V34,V38,I.engine |

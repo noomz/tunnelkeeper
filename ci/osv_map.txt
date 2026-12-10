@@ -1,0 +1,24 @@
+# OSV coverage of engines/engines.lock (T37, SPEC §C.pkg Security). Read by ci/osv_scan.sh.
+# Kept out of engines/: engines/hash.sh hashes engines/**, so a change here must not change the bundle id.
+# Every lock name has exactly one line here, and every line names a lock source; the scan fails otherwise.
+#
+#   covered <name> <OSV GIT repo> <tag template, {v} = lock version> <canary version>
+#     The scan asks OSV (ecosystem GIT, repo URL + tag) about the pinned tag and about the canary tag.
+#     Canary = a version OSV lists advisories for. 0 hits on it means the mapping broke (OSV moved the repo,
+#     renamed tags), not "clean": the scan fails. OSV matches repo URLs case-sensitively
+#     (github.com/openvpn/openvpn hits, github.com/OpenVPN/openvpn returns 0), so copy the URL from an
+#     advisory (https://api.osv.dev/v1/vulns/<id>, affected[].ranges[].repo).
+#     The pinned tag must exist in that repo (git ls-remote): OSV only knows tags of the repo it indexed.
+#   uncovered <name> <reason...>
+#     Listed on every run as not scanned, never as clean.
+#
+# Checked 2026-12-10.
+covered   openssl     https://github.com/openssl/openssl        openssl-{v} 3.0.0
+covered   zlib        https://github.com/madler/zlib            v{v}        1.2.11
+covered   lz4         https://github.com/lz4/lz4                v{v}        1.9.3
+covered   libxml2     https://github.com/gnome/libxml2          v{v}        2.9.10
+covered   openvpn     https://github.com/openvpn/openvpn        v{v}        2.5.0
+covered   strongswan  https://github.com/strongswan/strongswan  {v}         5.9.0
+uncovered openconnect OSV keys openconnect on github.com/openconnect/openconnect, a mirror with no tag after v8.10 (releases are on gitlab.com), so a query for this version always returns 0. Watch https://www.infradead.org/openconnect/changelog.html
+uncovered lzo         no OSV or NVD data for lzo. Watch https://www.oberhumer.com/opensource/lzo/
+uncovered libcap-ng   no OSV or NVD data for libcap-ng. Watch https://github.com/stevegrubb/libcap-ng/releases

@@ -36,6 +36,8 @@ jobs:
         run: ci/invariant_xref_test.sh
       - name: readme_check
         run: ci/readme_check.sh
+      - name: osv_scan_test
+        run: ci/osv_scan_test.sh # T37: offline (fixtures + gh stub); the weekly scan itself is osv.yml
       - name: engines_pin_test
         env:
           GH_TOKEN: ${{ github.token }} # no pin line yet: looks up whether release engines-<hash> exists
