@@ -79,6 +79,8 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V37: Answer bound for an Engine control line (openvpn mgmt, openconnect stdin) holding CR, LF or NUL → refused, never written; Tunnel fails. test: `answer_line_injection` (L0; openvpn side `quoting`).
 - V38: Daemon stop (SIGTERM) → every Tunnel torn down (Engines stopped, routes + DNS reverted, journal emptied) before exit. test: `sigterm_teardown` (L0 fake platform + L1 kill -TERM + L2 `launchctl bootout`).
 - V39: Every local window (prompt, forget, move, result, about) loads its own page, whatever other local or SAML windows are open in the GUI, and whichever was opened or closed before. test: `local_windows_load_together` (manual GUI run, 2026-12-08: About, then Forget beside it, both closed, each again, on Ubuntu 24.04; About + Forget together on macOS 27.2; with a prompt window and with a SAML window first: pending T51).
+- V40: IKEv1 XAuth request repeated in one IKE_SA after charon answered (Gateway re-asks `CPRQ(X_USER X_PWD)`, no `CFG_SET` OK) = Gateway rejected credentials → Tunnel `failed auth_failed`, never `engine_crashed`. test: `xauth_reask_is_auth_failed` (L0 charon log/event fixture; pending T53).
+- V41: openvpn restart whose pushed options change (new `ifconfig`, routes, DNS) never ends Tunnel: no `>FATAL` from tun reopen as `nobody`; Engine respawned (fresh utun), Tunnel `reconnecting` → `up` with new address, routes + DNS re-applied, old ones reverted. test: `pushed_change_on_restart_respawns` (L0 mgmt fixture + L1 openvpn fake pushing new `ifconfig` on reconnect; pending T54).
 
 ## §T — tasks
 
@@ -98,6 +100,8 @@ Done rows (42: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T48 | . | Linux DNS fallbacks without resolved, under the real unit: direct `/etc/resolv.conf` write survives the file being replaced by rename while a Tunnel is up (restore at stop, other program's edit kept or reported; B40); openresolv refusing a `resolv.conf` without its signature line → clear failure reason; resolvconf Full not exclusive (LAN resolver first on Arch); VM runs via `ci/linux_package_vm.sh` `TK_PKG_DNS` modes + one real reboot | V1,V23,I.os |
 | T51 | ~ | GUI follow-ups from the T49/T50 runs (2026-12-08): (a) x 2026-12-08: `xdg-utils` gui `.deb` Recommends + AUR optdepends; no opener → window shows URL; "Website" never clicked on Linux (no pointer input in VM); (b) Linux: SAML window opened before a local window, then local window loads (V39; argued from source only: different data-directory key) → run with a SAML fake that reaches the browser step; (c) macOS: closed local windows stay in the window-server list (off screen, layer 5; 3 closed → 3 entries; WebContent + Networking processes do exit) → find what keeps the `NSWindow`, release it or show it is bounded; (d) x 2026-12-08: cause = BTM disallows identity change without team id → exit 78; guide shows Approve, approve → Daemon up (§C.gui quirks); dev-only | V39,V32,I.os,I.pkg |
 | T52 | . | L0 flake (gui): `agent::tests::saml_prompt_without_server_uses_the_form` waited for `Show(p1.2)`, got `Show(p1.1)` first (`agent/tests.rs:504`); hosted l0 ubuntu-24.04-arm, 2026-12-08, 1 failure, passed on re-run and on the run before (same code); likely event-order race in the test rig (an earlier prompt's window event); find cause, no retry/skip | I.ci |
+| T53 | . | charon XAuth re-ask (B45): repeated `CPRQ(X_USER X_PWD)` in one IKE_SA after an answer → Auth at once (stop attempt, `failed auth_failed`, no 30 s wait); §C.arch IKEv1 failure mapping amended (spec skill); L0 test from the 2026-12-10 kwi log sequence | V40,I.engine |
+| T54 | . | openvpn restart with changed push (B46): `Pulled options changed … reopen TUN` / `Cannot open utun device` after `RECONNECTING` → Transport + respawn (not FATAL → Crashed), or keep utun by other means (pick + record in §C.engine; `--user nobody` stays, §C.arch); L1 fake server pushes new `ifconfig` on reconnect; check same on Linux `tkN` | V41,V34,I.engine |
 
 ## §B — bugs
 
@@ -149,3 +153,5 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B42 | 2026-12-04 | OrbStack LXC drop-in switched unit sandboxing off in local L1 | §C.test,T41 |
 | B43 | 2026-12-05 | Linux local window kept wrong height: hidden WebKitGTK measured narrow, GTK never shrinks a fixed window | §C.gui,T47 |
 | B44 | 2026-12-05 | Linux second local window in one GUI process shows "The URL can't be shown" | §C.gui,V39,T49 |
+| B45 | 2026-12-10 | IKEv1 XAuth rejected by re-ask (no explicit fail) → `engine_crashed`, not `auth_failed` | §C.arch,V40,T53 |
+| B46 | 2026-12-10 | openvpn ping-restart with new pushed `ifconfig` → tun reopen as `nobody` EPERM → Tunnel dies | §C.engine,V41,T54 |
