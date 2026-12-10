@@ -53,6 +53,8 @@ pub(crate) struct Ipsec {
     pub ike_life_s: Option<i64>,
     pub esp_life_s: Option<i64>,
     pub local_id: Option<String>,
+    /// IKE fragmentation as the source sets it; None: not set (V42).
+    pub fragmentation: Option<bool>,
     pub routes: Vec<IpNet>,
 }
 
@@ -177,6 +179,9 @@ fn ipsec(d: &mut Draft, i: Ipsec) -> Option<String> {
     }
     if let Some(s) = i.esp_life_s.filter(|s| *s > 0) {
         doc.int("esp_lifetime_s", s);
+    }
+    if let Some(on) = i.fragmentation {
+        doc.str("fragmentation", if on { "yes" } else { "no" });
     }
     Some(doc.finish())
 }

@@ -3,7 +3,7 @@
 
 use toml::Table;
 
-use crate::profile::{Ike, IkeMode, Ipsec};
+use crate::profile::{Fragmentation, Ike, IkeMode, Ipsec};
 use crate::walk::{Errors, Fields};
 
 const PATH: &str = "ipsec";
@@ -110,6 +110,29 @@ pub(crate) fn read(t: &Table, gateway: Option<String>, errs: &mut Errors) -> Opt
     let dpd_s = f.int("dpd_s", 1..=3600, errs).and_then(to_u32);
     let ike_lifetime_s = f.int("ike_lifetime_s", 60..=604_800, errs).and_then(to_u32);
     let esp_lifetime_s = f.int("esp_lifetime_s", 60..=604_800, errs).and_then(to_u32);
+    let fragmentation = f.str("fragmentation", errs).and_then(|v| {
+        let frag = match v {
+            "yes" => Fragmentation::Yes,
+            "accept" => Fragmentation::Accept,
+            "force" => Fragmentation::Force,
+            "no" => Fragmentation::No,
+            other => {
+                errs.add(
+                    f.path("fragmentation"),
+                    format!("`{other}`: expected \"yes\", \"accept\", \"force\" or \"no\""),
+                );
+                return None;
+            }
+        };
+        if frag == Fragmentation::Force && ike == Some(Ike::V2) {
+            errs.add(
+                f.path("fragmentation"),
+                "\"force\" is for ike = \"v1\" only",
+            );
+            return None;
+        }
+        Some(frag)
+    });
     f.finish(errs);
     Some(Ipsec {
         gateway: gateway?,
@@ -121,6 +144,7 @@ pub(crate) fn read(t: &Table, gateway: Option<String>, errs: &mut Errors) -> Opt
         dpd_s,
         ike_lifetime_s,
         esp_lifetime_s,
+        fragmentation,
     })
 }
 

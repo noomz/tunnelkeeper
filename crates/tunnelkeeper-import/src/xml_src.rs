@@ -172,6 +172,9 @@ fn ipsec(n: Node<'_, '_>) -> Conn {
             ike_life_s: ike.and_then(|i| int(i, &["key_life"])),
             esp_life_s,
             local_id: ike_text(&["localid"]),
+            fragmentation: ike
+                .and_then(|i| int(i, &["enable_ike_fragmentation"]))
+                .map(|n| n != 0),
             routes,
         })),
     );
