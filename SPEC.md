@@ -81,6 +81,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V39: Every local window (prompt, forget, move, result, about) loads its own page, whatever other local or SAML windows are open in the GUI, and whichever was opened or closed before. test: `local_windows_load_together` (manual GUI run, 2026-12-08: About, then Forget beside it, both closed, each again, on Ubuntu 24.04; About + Forget together on macOS 27.2; with a prompt window and with a SAML window first: pending T51).
 - V40: IKEv1 XAuth request repeated in one IKE_SA after charon answered (Gateway re-asks `CPRQ(X_USER X_PWD)`, no `CFG_SET` OK) = Gateway rejected credentials → Tunnel `failed auth_failed`, never `engine_crashed`. test: `xauth_reask_is_auth_failed` (L0 charon log/event fixture; pending T53).
 - V41: openvpn restart whose pushed options change (new `ifconfig`, routes, DNS) never ends Tunnel: no `>FATAL` from tun reopen as `nobody`; Engine respawned (fresh utun), Tunnel `reconnecting` → `up` with new address, routes + DNS re-applied, old ones reverted. test: `pushed_change_on_restart_respawns` (L0 mgmt fixture + L1 openvpn fake pushing new `ifconfig` on reconnect; pending T54).
+- V42: IKE fragmentation is a Profile choice charon gets verbatim (`[ipsec] fragmentation`); FortiClient import keeps the source's choice (`EnableIkeFragmentation = 0` → `no`); IKEv1 Quick Mode with PFS `modp8192` reaches a FortiGate that refuses IKEv1 fragments. test: `ike_fragmentation_setting` (L0 load-conn + importer; pending T57).
 
 ## §T — tasks
 
@@ -104,6 +105,7 @@ Done rows (42: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T54 | . | openvpn restart with changed push (B46): `Pulled options changed … reopen TUN` / `Cannot open utun device` after `RECONNECTING` → Transport + respawn (not FATAL → Crashed), or keep utun by other means (pick + record in §C.engine; `--user nobody` stays, §C.arch); L1 fake server pushes new `ifconfig` on reconnect; check same on Linux `tkN` | V41,V34,I.engine |
 | T55 | . | GUI connect feedback (§C.gui, user 2026-12-10): status window per Tunnel (stage, elapsed, result, Try again) + "Connecting to …" notification + stage text in menu row; mockups first; extend V39's window list with the status window (spec skill); macOS + Linux run | V39,V32,I.api |
 | T56 | . | GUI Profile details window (§C.gui, user 2026-12-10): read-only per-Profile settings in plain words (IPsec phase 1/2 like FortiClient Advanced), edit hint; mockups first; extend V39's window list (spec skill); macOS + Linux run | V39,I.profile,I.api |
+| T57 | . | IKE fragmentation (B47): Profile `[ipsec] fragmentation` (`yes` `accept` `force` `no`; default `?`: FortiClient behaviour suggests `no` for IKEv1), Daemon passes it in `load-conn`, importer maps FortiClient `EnableIkeFragmentation`; §C.arch load-conn list + §C.profile schema amended (spec skill); Profile details (T56) shows it; replace experiment branch `exp/ike-fragmentation`; re-test kwi | V42,I.profile,I.import,I.engine |
 
 ## §B — bugs
 
@@ -157,3 +159,4 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B44 | 2026-12-05 | Linux second local window in one GUI process shows "The URL can't be shown" | §C.gui,V39,T49 |
 | B45 | 2026-12-10 | IKEv1 XAuth rejected by re-ask (no explicit fail) → `engine_crashed`, not `auth_failed` | §C.arch,V40,T53 |
 | B46 | 2026-12-10 | openvpn ping-restart with new pushed `ifconfig` → tun reopen as `nobody` EPERM → Tunnel dies | §C.engine,V41,T54 |
+| B47 | 2026-12-10 | IKEv1 Quick Mode (PFS modp8192, 1260 B) split into IKE fragments → FortiGate never answers phase 2 | §C.arch,V42,T57 |
