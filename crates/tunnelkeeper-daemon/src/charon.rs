@@ -916,13 +916,30 @@ async fn initiate(path: &Path, conn: &str) -> Result<(), FailureClass> {
         .kv("ike", conn)
         .kv("timeout", "0")
         .kv("init-limits", "no");
-    let reply = client.request("initiate", msg).await;
-    let mut class = None;
-    while let Ok((name, msg)) = events.try_recv() {
-        if class.is_none() {
-            class = initiate_class(conn, &name, &msg);
+    let reply = client.request("initiate", msg);
+    tokio::pin!(reply);
+    let mut watch = InitiateWatch::new(conn);
+    let mut open = true;
+    // Events are read while the initiate waits: charon answers a rejecting
+    // FortiGate's XAuth re-ask and then waits ~30 s for nothing (B45).
+    let reply = loop {
+        tokio::select! {
+            biased;
+            reply = &mut reply => break reply,
+            event = events.recv(), if open => match event {
+                Some((name, msg)) if watch.see(&name, &msg) => {
+                    tracing::info!(conn, "Gateway asked for XAuth again: credentials rejected");
+                    return Err(FailureClass::Auth);
+                }
+                Some(_) => {}
+                None => open = false,
+            },
         }
+    };
+    while let Ok((name, msg)) = events.try_recv() {
+        watch.see(&name, &msg);
     }
+    let class = watch.class();
     match reply {
         Ok(m) if m.str("success") == Some("yes") => Ok(()),
         Ok(m) => {
@@ -934,6 +951,61 @@ async fn initiate(path: &Path, conn: &str) -> Result<(), FailureClass> {
             Err(class.unwrap_or(FailureClass::Unclassified))
         }
     }
+}
+
+/// What one initiate's events say so far (B13, B45): the first failure
+/// class seen, and the XAuth requests charon answered for this conn.
+pub struct InitiateWatch {
+    conn: String,
+    class: Option<FailureClass>,
+    answered: BTreeSet<String>,
+}
+
+impl InitiateWatch {
+    pub fn new(conn: &str) -> Self {
+        Self {
+            conn: conn.to_owned(),
+            class: None,
+            answered: BTreeSet::new(),
+        }
+    }
+
+    /// Reads one event. `true`: the Gateway asked for XAuth credentials
+    /// again in a new exchange after charon answered (V40): FortiGate's way
+    /// of rejecting them, so the attempt ends now as Auth. A retransmit
+    /// keeps its message id and is no re-ask.
+    pub fn see(&mut self, name: &str, msg: &Message) -> bool {
+        if self.class.is_none() {
+            self.class = initiate_class(&self.conn, name, msg);
+        }
+        if name != "log" || msg.str("ikesa-name") != Some(self.conn.as_str()) {
+            return false;
+        }
+        let line = msg.str("msg").unwrap_or_default();
+        if let Some(mid) = xauth_exchange(line, "generating TRANSACTION response ", "CPRP(") {
+            self.answered.insert(mid.to_owned());
+        } else if let Some(mid) = xauth_exchange(line, "parsed TRANSACTION request ", "CPRQ(") {
+            return !self.answered.is_empty() && !self.answered.contains(mid);
+        }
+        false
+    }
+
+    pub fn class(&self) -> Option<FailureClass> {
+        self.class
+    }
+}
+
+/// The message id of charon's `<prefix><mid> [ … <cp>X_USER X_PWD) ]` log
+/// line when its config payload carries XAuth user or password attributes.
+fn xauth_exchange<'a>(line: &'a str, prefix: &str, cp: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(prefix)?;
+    let (mid, payloads) = rest.split_once(' ')?;
+    let attrs = &payloads[payloads.find(cp)? + cp.len()..];
+    let attrs = &attrs[..attrs.find(')')?];
+    attrs
+        .split_whitespace()
+        .any(|a| a == "X_USER" || a == "X_PWD")
+        .then_some(mid)
 }
 
 /// What an event seen during an initiate says about its failure: an alert
