@@ -4,7 +4,8 @@
 #![forbid(unsafe_code)]
 
 use tunnelkeeper_profile::{
-    Ike, IkeMode, Invalid, Ipv6Leak, Profile, Protocol, Settings, validate, validate_name,
+    Fragmentation, Ike, IkeMode, Invalid, Ipv6Leak, Profile, Protocol, Settings, validate,
+    validate_name,
 };
 
 const CA: &str = "<ca>\n-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n</ca>";
@@ -498,4 +499,55 @@ fn ovpn_client_cert_flag() {
     assert!(flag(&ok(&with)));
     let bad = openvpn_toml(base).replace("[openvpn]\n", "[openvpn]\nclient_cert = \"yes\"\n");
     has(&errs(&bad), "openvpn.client_cert", "true or false");
+}
+
+/// V42 part: `[ipsec] fragmentation` = strongSwan's values, `force` IKEv1
+/// only; unset stays unset, the default follows the IKE version (T57).
+#[test]
+fn ipsec_fragmentation_values() {
+    let with = |v: &str| {
+        ipsec_toml("").replace(
+            "auth = \"psk+xauth\"",
+            &format!("auth = \"psk+xauth\"\nfragmentation = \"{v}\""),
+        )
+    };
+    let ipsec = |p: Profile| match p.settings {
+        Settings::Ipsec(s) => s,
+        _ => panic!(),
+    };
+    for (v, want) in [
+        ("yes", Fragmentation::Yes),
+        ("accept", Fragmentation::Accept),
+        ("force", Fragmentation::Force),
+        ("no", Fragmentation::No),
+    ] {
+        assert_eq!(ipsec(ok(&with(v))).fragmentation, Some(want), "{v}");
+    }
+    let unset = ipsec(ok(&ipsec_toml("")));
+    assert_eq!(unset.fragmentation, None);
+    assert_eq!(
+        unset.fragmentation_or_default(),
+        Fragmentation::No,
+        "v1 default"
+    );
+
+    has(&errs(&with("on")), "ipsec.fragmentation", "expected");
+    let v2 = |v: &str| {
+        with(v).replace(
+            "ike = \"v1\"\nmode = \"aggressive\"\nauth = \"psk+xauth\"",
+            "ike = \"v2\"\nauth = \"psk+eap\"",
+        )
+    };
+    has(&errs(&v2("force")), "ipsec.fragmentation", "v1");
+    let s = ipsec(ok(&v2("accept")));
+    assert_eq!(s.fragmentation_or_default(), Fragmentation::Accept);
+    let s = ipsec(ok(&ipsec_toml("").replace(
+        "ike = \"v1\"\nmode = \"aggressive\"\nauth = \"psk+xauth\"",
+        "ike = \"v2\"\nauth = \"psk+eap\"",
+    )));
+    assert_eq!(
+        s.fragmentation_or_default(),
+        Fragmentation::Yes,
+        "v2 default"
+    );
 }

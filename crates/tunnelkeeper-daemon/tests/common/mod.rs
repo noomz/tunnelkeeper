@@ -279,6 +279,7 @@ pub fn ipsec_settings(remote_id: Option<&str>) -> Ipsec {
         dpd_s: None,
         ike_lifetime_s: None,
         esp_lifetime_s: None,
+        fragmentation: None,
     }
 }
 

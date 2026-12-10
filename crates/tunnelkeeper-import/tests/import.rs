@@ -4,7 +4,7 @@
 
 use plist::{Dictionary, Value};
 use tunnelkeeper_import::{Field, Format, Imported, Rejected, detect, import};
-use tunnelkeeper_profile::{Ike, IkeMode, Profile, Settings, validate};
+use tunnelkeeper_profile::{Fragmentation, Ike, IkeMode, Profile, Settings, validate};
 
 const CA: &str =
     "<ca>\n-----BEGIN CERTIFICATE-----\nMIIBfakeCAcert\n-----END CERTIFICATE-----\n</ca>";
@@ -307,6 +307,7 @@ fn vpn_plist() -> Value {
         ("Phase2KeyLifeType", s("seconds")),
         ("Phase2KeyLifeSec", n(43200)),
         ("LocalID", s("")),
+        ("EnableIkeFragmentation", n(0)),
         ("RemoteNetAddress", s("10.0.0.0/8")),
         ("User", s("carol")),
         ("AuthInfo", s("AUTHINFO-SECRET-BLOB")),
@@ -484,6 +485,7 @@ const FORTI_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <dhgroup>14;5;</dhgroup>
             <key_life>28800</key_life>
             <localid>branch-user</localid>
+            <enable_ike_fragmentation>1</enable_ike_fragmentation>
             <xauth>
               <enabled>1</enabled>
               <username>dave</username>
@@ -652,4 +654,29 @@ fn import_keeps_secrets_out() {
         }
     }
     assert!(ok >= 8 && rejected >= 4, "ok {ok}, rejected {rejected}");
+}
+
+/// V42: the source's IKE fragmentation choice reaches the Profile; unset
+/// stays unset (the Profile default applies).
+#[test]
+fn ike_fragmentation_setting() {
+    let frag = |r: &Result<Imported, Rejected>| {
+        let Settings::Ipsec(ip) = profile(r.as_ref().expect("imports")).settings else {
+            panic!()
+        };
+        ip.fragmentation
+    };
+    let plist = results(&plist_bytes(false), Format::FortiPlist, "vpn");
+    assert_eq!(
+        frag(&plist[0]),
+        Some(Fragmentation::No),
+        "EnableIkeFragmentation = 0"
+    );
+    assert_eq!(frag(&plist[1]), None, "key absent");
+    let xml = results(FORTI_XML.as_bytes(), Format::FortiXml, "export");
+    assert_eq!(
+        frag(&xml[2]),
+        Some(Fragmentation::Yes),
+        "enable_ike_fragmentation = 1"
+    );
 }

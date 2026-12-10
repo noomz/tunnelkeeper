@@ -95,6 +95,8 @@ struct Entry {
     p2_life: Scalar,
     #[serde(rename = "LocalID")]
     local_id: Scalar,
+    #[serde(rename = "EnableIkeFragmentation")]
+    fragmentation: Scalar,
     #[serde(rename = "RemoteNetAddress")]
     remote_net: Scalar,
     #[serde(rename = "IPv4SplitExcludeNetworks")]
@@ -219,6 +221,7 @@ fn ipsec(name: String, e: &Entry, path: &dyn Fn(&str) -> String) -> Conn {
             ike_life_s: e.p1_life.int(),
             esp_life_s,
             local_id: e.local_id.text(),
+            fragmentation: e.fragmentation.int().map(|n| n != 0),
             routes: Vec::new(),
         })),
     );

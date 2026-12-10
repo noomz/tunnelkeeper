@@ -17,8 +17,8 @@ mod profile;
 mod walk;
 
 pub use profile::{
-    FortiSsl, Globalprotect, Ike, IkeMode, Ipsec, Ipv6Leak, Openvpn, Profile, Protocol, Remote,
-    Settings,
+    FortiSsl, Fragmentation, Globalprotect, Ike, IkeMode, Ipsec, Ipv6Leak, Openvpn, Profile,
+    Protocol, Remote, Settings,
 };
 pub use walk::Invalid;
 

@@ -137,6 +137,7 @@ pub fn load_conn(conn: &str, ipsec: &Ipsec, username: &str) -> Message {
         .kv("keyingtries", "1")
         .kv("unique", "no")
         .kv("mobike", "no")
+        .kv("fragmentation", ipsec.fragmentation_or_default().as_str())
         .kv(
             "dpd_delay",
             format!("{}s", ipsec.dpd_s.unwrap_or(DPD_DEFAULT_S)),
@@ -1053,6 +1054,7 @@ mod tests {
             dpd_s: None,
             ike_lifetime_s: None,
             esp_lifetime_s: None,
+            fragmentation: None,
         };
         assert!(owners(&ipsec, None).is_empty(), "none = %any");
         assert_eq!(owners(&ipsec, Some("alice")), ["alice"]);
@@ -1071,6 +1073,39 @@ mod tests {
             peer.sub("remote-1").and_then(|r| r.str("id")),
             Some("gw.example")
         );
+    }
+
+    /// V42: charon gets the Profile's fragmentation, or its default by IKE
+    /// version (v1 `no`: B47; v2 `yes`).
+    #[test]
+    fn ike_fragmentation_setting() {
+        use tunnelkeeper_profile::Fragmentation;
+        let mut ipsec = Ipsec {
+            gateway: "gw".into(),
+            ike: Ike::V1(IkeMode::Aggressive),
+            ike_proposals: Vec::new(),
+            esp_proposals: Vec::new(),
+            local_id: None,
+            remote_id: None,
+            dpd_s: None,
+            ike_lifetime_s: None,
+            esp_lifetime_s: None,
+            fragmentation: None,
+        };
+        let sent = |ipsec: &Ipsec| {
+            load_conn("c", ipsec, "alice")
+                .sub("c")
+                .and_then(|p| p.str("fragmentation"))
+                .map(str::to_owned)
+        };
+        assert_eq!(sent(&ipsec).as_deref(), Some("no"), "v1 unset");
+        ipsec.fragmentation = Some(Fragmentation::Force);
+        assert_eq!(sent(&ipsec).as_deref(), Some("force"), "v1 verbatim");
+        ipsec.ike = Ike::V2;
+        ipsec.fragmentation = None;
+        assert_eq!(sent(&ipsec).as_deref(), Some("yes"), "v2 unset");
+        ipsec.fragmentation = Some(Fragmentation::Accept);
+        assert_eq!(sent(&ipsec).as_deref(), Some("accept"), "v2 verbatim");
     }
 
     #[test]

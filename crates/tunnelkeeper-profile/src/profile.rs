@@ -86,6 +86,41 @@ pub struct Ipsec {
     pub dpd_s: Option<u32>,
     pub ike_lifetime_s: Option<u32>,
     pub esp_lifetime_s: Option<u32>,
+    /// None: [`Ipsec::fragmentation_or_default`] picks by IKE version.
+    pub fragmentation: Option<Fragmentation>,
+}
+
+impl Ipsec {
+    /// What charon gets (§C.profile T57): unset → IKEv1 `no` (FortiClient
+    /// sends IKEv1 whole; FortiGate dropped fragments, B47), IKEv2 `yes`
+    /// (charon's default, RFC 7383).
+    pub fn fragmentation_or_default(&self) -> Fragmentation {
+        self.fragmentation.unwrap_or(match self.ike {
+            Ike::V1(_) => Fragmentation::No,
+            Ike::V2 => Fragmentation::Yes,
+        })
+    }
+}
+
+/// `[ipsec] fragmentation`, with strongSwan's swanctl meaning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fragmentation {
+    Yes,
+    Accept,
+    /// IKEv1 only.
+    Force,
+    No,
+}
+
+impl Fragmentation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Fragmentation::Yes => "yes",
+            Fragmentation::Accept => "accept",
+            Fragmentation::Force => "force",
+            Fragmentation::No => "no",
+        }
+    }
 }
 
 /// `ike` with its `mode`; `auth` follows from it.
