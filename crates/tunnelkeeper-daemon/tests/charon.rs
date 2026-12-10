@@ -33,9 +33,10 @@ struct Seen {
     pids: Vec<u32>,
     envs: Vec<Vec<(OsString, OsString)>>,
     push: Option<mpsc::UnboundedSender<Packet>>,
-    /// Per `initiate`, in order: events sent before the answer, and success.
+    /// Per `initiate`, in order: events sent before the answer, and success
+    /// (None: no answer, as charon waiting for an exchange that never comes).
     /// None left: success at once.
-    initiates: VecDeque<(Vec<Packet>, bool)>,
+    initiates: VecDeque<(Vec<Packet>, Option<bool>)>,
 }
 
 /// Binds the VICI socket the adapter waits for and runs /bin/sleep.
@@ -97,12 +98,14 @@ async fn connection(
                 Ok(Some(Packet::Request(name, msg))) => {
                     let mut seen = seen.lock().unwrap();
                     let (mut out, ok) = match name.as_str() {
-                        "initiate" => seen.initiates.pop_front().unwrap_or((Vec::new(), true)),
-                        _ => (Vec::new(), true),
+                        "initiate" => seen.initiates.pop_front().unwrap_or((Vec::new(), Some(true))),
+                        _ => (Vec::new(), Some(true)),
                     };
                     seen.requests.push((name, msg));
-                    let success = if ok { "yes" } else { "no" };
-                    out.push(Packet::Response(Message::new().kv("success", success)));
+                    if let Some(ok) = ok {
+                        let success = if ok { "yes" } else { "no" };
+                        out.push(Packet::Response(Message::new().kv("success", success)));
+                    }
                     out
                 }
                 _ => return,
@@ -511,7 +514,7 @@ async fn failed_initiate_ends_attempt() {
             .lock()
             .unwrap()
             .initiates
-            .push_back((vec![Packet::Event(name.into(), ev)], false));
+            .push_back((vec![Packet::Event(name.into(), ev)], Some(false)));
         t.connect(&id, &ipsec_spec("a", None)).await;
         assert_eq!(t.event(&id).await, EngineEvent::Failed(class), "{name}");
         t.quiet().await;
@@ -525,6 +528,76 @@ async fn failed_initiate_ends_attempt() {
         charon::initiate_class("tunnelkeeper-t1-1", "log", &other),
         None
     );
+}
+
+/// charon's log lines for one XAuth exchange of `conn` (B45, kwi 2026-12-10):
+/// the Gateway's request, then charon's answer.
+fn xauth_exchange(conn: &str, mid: &str) -> [Message; 2] {
+    let line = |l: String| Message::new().kv("ikesa-name", conn).kv("msg", l);
+    [
+        line(format!(
+            "parsed TRANSACTION request {mid} [ HASH CPRQ(X_TYPE X_USER X_PWD) ]"
+        )),
+        line(format!(
+            "generating TRANSACTION response {mid} [ HASH CPRP(X_USER X_PWD) ]"
+        )),
+    ]
+}
+
+/// V40 (B45): a FortiGate rejects XAuth credentials by asking for them
+/// again in a new exchange of the same IKE_SA; charon answers each time,
+/// never fails and waits ~30 s. The re-ask ends the attempt at once as
+/// `auth_failed`, without waiting for the initiate's result.
+#[tokio::test]
+async fn xauth_reask_is_auth_failed() {
+    let mut t = T::new();
+    let id = TunnelId::new(1, 1);
+    let conn = charon::conn_name(&id);
+    let mut lines: Vec<Packet> = ["2876812634", "1520437786", "3954017295"]
+        .iter()
+        .flat_map(|mid| xauth_exchange(&conn, mid))
+        .map(|m| Packet::Event("log".into(), m))
+        .collect();
+    lines.push(Packet::Event(
+        "log".into(),
+        Message::new().kv("ikesa-name", &conn).kv(
+            "msg",
+            "queueing INFORMATIONAL_V1 request as tasks still active",
+        ),
+    ));
+    t.seen.lock().unwrap().initiates.push_back((lines, None));
+    t.connect(&id, &ipsec_spec("a", None)).await;
+    let event = tokio::time::timeout(Duration::from_secs(2), t.event(&id))
+        .await
+        .expect("re-ask ends the attempt at once");
+    assert_eq!(event, EngineEvent::Failed(FailureClass::Auth));
+    t.quiet().await;
+    t.charon.stop(&id);
+    t.wait_for("terminate", 1).await;
+}
+
+/// Not a re-ask: the first request, a retransmit (same message id) and
+/// another Tunnel's exchanges.
+#[test]
+fn xauth_first_ask_and_retransmit_are_no_reask() {
+    let conn = "tunnelkeeper-t1-1";
+    let see = |w: &mut charon::InitiateWatch, m: &Message| w.see("log", m);
+    let mut w = charon::InitiateWatch::new(conn);
+    let [ask, answer] = xauth_exchange(conn, "100");
+    assert!(!see(&mut w, &ask), "first ask");
+    assert!(!see(&mut w, &answer));
+    assert!(!see(&mut w, &ask), "retransmit of the answered request");
+    for m in xauth_exchange("tunnelkeeper-t9-9", "200") {
+        assert!(!see(&mut w, &m), "other conn");
+    }
+    let mode_cfg = Message::new().kv("ikesa-name", conn).kv(
+        "msg",
+        "parsed TRANSACTION request 300 [ HASH CPRQ(ADDR DNS) ]",
+    );
+    assert!(!see(&mut w, &mode_cfg), "Mode Config is no XAuth");
+    assert_eq!(w.class(), None);
+    let [reask, _] = xauth_exchange(conn, "400");
+    assert!(see(&mut w, &reask), "new exchange after an answer");
 }
 
 /// The real driver with the charon adapter: a transport failure keeps the
