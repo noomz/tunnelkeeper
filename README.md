@@ -2,7 +2,7 @@
 
 Tunnelkeeper is an open-source VPN agent for macOS and Linux. One privileged Daemon owns every Tunnel. A command-line tool and a tray/menubar app are equal Clients of that Daemon. You install only tunnelkeeper: the programs that speak each VPN protocol (the Engines) ship inside it.
 
-**Status: pre-release.** Version 0.1.0 is not published yet. The install commands below work once it is.
+**Status: early.** Version 0.1.0 is the first release. Homebrew and apt have it; the AUR packages are not published yet.
 
 ## Protocols
 
@@ -62,7 +62,7 @@ On Debian with GNOME the tray icon needs one more step: see [docs/usage.md](docs
 
 ### Arch Linux
 
-Install `tunnelkeeper-bin` from the AUR, and `tunnelkeeper-gui-bin` for the tray app. The package does not start the Daemon:
+Not published yet: once they are, install `tunnelkeeper-bin` from the AUR, and `tunnelkeeper-gui-bin` for the tray app. The package does not start the Daemon:
 
 ```sh
 sudo systemctl enable --now tunnelkeeper
