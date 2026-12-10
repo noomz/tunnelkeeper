@@ -89,7 +89,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 
 Order (user 2026-12-10): T57 T53 T54 T58 T55 T56 T51 T45 T52 T42 T48 T44 T46. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
 
-Done rows (45: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T43 T47 T49 T50) → [spec/T.done.md](spec/T.done.md).
+Done rows (46: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T43 T47 T49 T50 T57) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
@@ -104,7 +104,6 @@ Done rows (45: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T54 | . | openvpn restart with changed push (B46): `Pulled options changed … reopen TUN` / `Cannot open utun device` after `RECONNECTING` → Transport + respawn (not FATAL → Crashed), or keep utun by other means (pick + record in §C.engine; `--user nobody` stays, §C.arch); L1 fake server pushes new `ifconfig` on reconnect; check same on Linux `tkN` | V41,V34,I.engine |
 | T55 | . | GUI connect feedback (§C.gui, user 2026-12-10): status window per Tunnel (stage, elapsed, result, Try again) + "Connecting to …" notification + stage text in menu row; mockups first; extend V39's window list with the status window (spec skill); macOS + Linux run | V39,V32,I.api |
 | T56 | . | GUI Profile details window (§C.gui, user 2026-12-10): read-only per-Profile settings in plain words (IPsec phase 1/2 like FortiClient Advanced), edit hint; mockups first; extend V39's window list (spec skill); macOS + Linux run | V39,I.profile,I.api |
-| T57 | ~ | IKE fragmentation (B47): Profile `[ipsec] fragmentation` (`yes` `accept` `force` `no`; default v1 `no`, v2 `yes`, §C.profile), Daemon passes it in `load-conn`, importer maps FortiClient `EnableIkeFragmentation`; §C.arch load-conn list + §C.profile schema amended (spec skill); Profile details (T56) shows it; replace experiment branch `exp/ike-fragmentation`; re-test kwi | V42,I.profile,I.import,I.engine |
 | T58 | . | OpenSSL 3.5.9 → 3.5.10 (T37 scan 2026-12-10: OSV lists 14 advisories vs `openssl-3.5.9`, published 2026-11-10..12-01, 9 with CVSS 3.1 High vectors, effect on our build unchecked; 0 vs `openssl-3.5.10`): `engines.lock` row (version, URL, sha256, `.asc` vs `engines/keys/openssl.gpg`) → `engines` workflow publishes new `engines-<hash>` → `packaging/engines-pin.sh` → patch release (next version) via §C.pkg Releases flow; needs Actions re-enabled; §C.pkg 7-day window already passed | V13,I.engine,I.pkg,I.ci |
 
 ## §B — bugs
