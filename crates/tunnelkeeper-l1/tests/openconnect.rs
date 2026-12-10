@@ -26,9 +26,14 @@ fn pin_a(lab: &Lab) -> String {
 }
 
 fn gp(port: u16, pin: &str) -> String {
+    format!("{}server_cert_sha256 = \"{pin}\"\n", gp_unpinned(port))
+}
+
+/// No pin: openconnect checks the chain against `--cafile` (V36 off).
+fn gp_unpinned(port: u16) -> String {
     format!(
         "version = 1\nprotocol = \"globalprotect\"\n[globalprotect]\n\
-         portal = \"https://{GATEWAY}:{port}/global-protect\"\nserver_cert_sha256 = \"{pin}\"\n"
+         portal = \"https://{GATEWAY}:{port}/global-protect\"\n"
     )
 }
 
@@ -126,4 +131,64 @@ async fn servercert_pin_spki() {
         "a request reached the wrong-key Gateway:\n{b1}"
     );
     lab.until_state(&base, Duration::from_secs(5));
+}
+
+/// T38 gate (§C.engine): the openconnect the Daemon runs is the OpenSSL
+/// build with DTLS (Forti SSL) and ESP (GP); a GnuTLS build would pass the
+/// login tests above too.
+#[test]
+#[ignore = "L1: root"]
+fn bundled_openconnect_is_openssl() {
+    let bin = tunnelkeeper_l1::stage::stage().join("libexec/tunnelkeeper/openconnect");
+    let out = std::process::Command::new(&bin)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let features = text
+        .lines()
+        .find(|l| l.starts_with("Using OpenSSL 3."))
+        .unwrap_or_else(|| panic!("{} is not the OpenSSL 3 build:\n{text}", bin.display()));
+    assert!(!text.contains("GnuTLS"), "{text}");
+    for f in ["DTLS", "ESP"] {
+        assert!(
+            features.split([' ', ',']).any(|w| w == f),
+            "feature {f} missing:\n{text}"
+        );
+    }
+}
+
+/// T38: with no pin, trust = the system CA bundle (`--cafile`; the OpenSSL
+/// build loads no default store, §C.engine). Here that bundle is the fake's
+/// test CA only: a self-signed Gateway (A1) is refused in the handshake, no
+/// request reaches it, never retried; a CA-signed one (C1) is accepted and
+/// the login reaches the tunnel stage.
+#[tokio::test]
+#[ignore = "L1: root"]
+async fn ca_trust_without_pin() {
+    let lab = Lab::with_ca("openconnect", "L1 fakes ready", "/fake/ca.crt");
+    let mut d = Driver::new(&lab.daemon).await;
+
+    let base = lab.state();
+    let before = oc_starts(&lab);
+    d.put_profile("a1", &gp_unpinned(8443)).await;
+    let id = d.connect("a1").await;
+    let t = d
+        .until(&id, &creds(), WITHIN, |t| t.state == TunnelState::Failed)
+        .await;
+    assert_eq!(t.reason, Some(FailReason::EngineCrashed), "{t:?}");
+    d.settle(Duration::from_secs(8)).await;
+    assert_eq!(oc_starts(&lab), before + 1, "retried or went past login");
+    let a1 = lab.fake.read("/fake/gp-a1.log");
+    assert!(
+        !a1.contains("POST") && !a1.contains("GET"),
+        "a request reached the Gateway outside the CA:\n{a1}"
+    );
+    lab.until_state(&base, Duration::from_secs(5));
+
+    login(&lab, &mut d, "c1", &gp_unpinned(8446)).await;
+    assert!(
+        lab.fake.read("/fake/gp-c1.log").contains("POST"),
+        "positive control"
+    );
 }

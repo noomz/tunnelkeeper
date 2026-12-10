@@ -109,3 +109,27 @@ async fn servercert_pin_spki() {
     );
     lab.until_state(&base, Duration::from_secs(10));
 }
+
+/// T38 gate (§C.engine): the openconnect the Daemon runs (the kit's
+/// `Helpers/`) is the OpenSSL build with DTLS (Forti SSL) and ESP (GP).
+#[test]
+#[ignore = "L2: root"]
+fn bundled_openconnect_is_openssl() {
+    let bin = tunnelkeeper_l2::daemon::kit().join("Helpers/openconnect");
+    let out = std::process::Command::new(&bin)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let features = text
+        .lines()
+        .find(|l| l.starts_with("Using OpenSSL 3."))
+        .unwrap_or_else(|| panic!("{} is not the OpenSSL 3 build:\n{text}", bin.display()));
+    assert!(!text.contains("GnuTLS"), "{text}");
+    for f in ["DTLS", "ESP"] {
+        assert!(
+            features.split([' ', ',']).any(|w| w == f),
+            "feature {f} missing:\n{text}"
+        );
+    }
+}

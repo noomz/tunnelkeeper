@@ -54,6 +54,8 @@ pub struct Daemon {
     pub id: String,
     netns: String,
     created: Vec<&'static str>,
+    /// Extra unit props: files bound read-only over host paths.
+    ro_binds: Vec<String>,
 }
 
 fn mkdir(p: &Path, mode: u32) {
@@ -69,6 +71,13 @@ impl Daemon {
     /// Starts bus + resolved + Daemon in `netns`; returns once the
     /// Daemon's socket accepts.
     pub fn start(netns: &Netns) -> Self {
+        Self::start_with(netns, &[])
+    }
+
+    /// As [`Daemon::start`]; each `(path, content)` in `files` is written
+    /// to the private dir and bound read-only over host `path` in the
+    /// Daemon unit (Daemon + Engines see it; nothing else does).
+    pub fn start_with(netns: &Netns, files: &[(&str, &str)]) -> Self {
         let exe = stage::exe();
         let id = unique("tkl1");
         let dir = stage::root().join(&id);
@@ -92,11 +101,22 @@ impl Daemon {
             .into_iter()
             .filter(|p| !Path::new(p).exists())
             .collect();
+        let ro_binds = files
+            .iter()
+            .enumerate()
+            .map(|(i, (to, content))| {
+                let host = dir.join(format!("ro-{i}"));
+                fs::write(&host, content).unwrap();
+                fs::set_permissions(&host, fs::Permissions::from_mode(0o644)).unwrap();
+                format!("BindReadOnlyPaths={}:{to}", host.display())
+            })
+            .collect();
         let d = Self {
             dir,
             id,
             netns: netns.path(),
             created,
+            ro_binds,
         };
         d.start_bus();
         d.launch(&exe);
@@ -216,6 +236,7 @@ impl Daemon {
             .filter(|(sub, _)| *sub != "resolve")
             .map(|(sub, to)| self.bind(sub, to))
             .collect();
+        props.extend(self.ro_binds.iter().cloned());
         props.extend([
             self.bind("resolve", "/run/systemd/resolve"),
             "ProtectSystem=strict".into(),
