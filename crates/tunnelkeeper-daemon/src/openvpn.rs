@@ -15,6 +15,9 @@
 //! - Push data from the PUSH_REPLY log lines + `>STATE` CONNECTED.
 //! - Failures classified from the restart line openvpn sends (B15); an exit
 //!   nothing classified is a crash (V34).
+//! - A restart whose push changed makes openvpn reopen its tun as nobody,
+//!   which macOS refuses (B46): the Daemon replaces that openvpn with a
+//!   fresh one on the same tun instead (V41).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -41,6 +44,9 @@ use crate::tunnel::ConnectSpec;
 
 /// How long openvpn gets to dial into its management socket.
 pub const MGMT_WAIT: Duration = Duration::from_secs(5);
+/// openvpn is about to reopen its tun as nobody (init.c `do_up`, B46).
+const TUN_REOPEN: &str = "NOTE: Pulled options changed on restart";
+
 /// After openvpn exits: how long its last management lines may take.
 const DRAIN_WAIT: Duration = Duration::from_secs(1);
 /// Longest management line kept; the rest of a longer one is dropped.
@@ -458,6 +464,7 @@ impl Openvpn2 {
             procs: Procs::default(),
             secrets: Arc::default(),
             generation: 0,
+            draining: false,
         };
         tokio::spawn(actor.run());
         Self { tx }
@@ -505,6 +512,9 @@ enum Step {
     Held,
     /// Failure reported; waiting for the driver's stop.
     Failed,
+    /// Pushed options changed on restart (B46): the old openvpn is
+    /// stopping; a fresh one starts once it is gone.
+    Respawn,
 }
 
 /// What the open prompt asks for.
@@ -544,6 +554,8 @@ enum ProcEvent {
     /// Exited (or stopped) before dialing in.
     NoMgmt(Exit),
     Exited(Exit),
+    /// The openvpn being replaced (Step::Respawn) is gone.
+    Replaced,
 }
 
 struct FromProc {
@@ -566,6 +578,8 @@ struct Actor {
     procs: Procs,
     secrets: SecretSet,
     generation: u64,
+    /// Drain asked: no openvpn starts from here on (V38).
+    draining: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -744,6 +758,7 @@ impl Actor {
             Cmd::Hold(id) => self.hold(&id),
             Cmd::Answer(id, values) => self.answer(&id, values).await,
             Cmd::Drain(tx) => {
+                self.draining = true;
                 let done = self.procs.drain();
                 tokio::spawn(async move {
                     done.await;
@@ -754,6 +769,13 @@ impl Actor {
     }
 
     async fn start(&mut self, id: TunnelId, spec: ConnectSpec, tun: String) {
+        if let Some(s) = self.sessions.get_mut(&id)
+            && s.step == Step::Respawn
+        {
+            // The fresh openvpn is on its way; it goes on from its hold.
+            s.release = true;
+            return;
+        }
         if let Some(s) = self.sessions.get_mut(&id)
             && s.proc.is_some()
             && s.step != Step::Failed
@@ -876,6 +898,8 @@ impl Actor {
 
     fn hold(&mut self, id: &TunnelId) {
         match self.sessions.get_mut(id) {
+            // The fresh openvpn waits in its hold for the next start.
+            Some(s) if s.step == Step::Respawn => s.release = false,
             Some(s) if s.proc.is_some() => {
                 s.step = Step::Held;
                 s.release = false;
@@ -1027,7 +1051,57 @@ impl Actor {
                     tunnels: vec![id],
                 });
             }
+            ProcEvent::Replaced => {
+                s.proc = None;
+                if s.step != Step::Respawn || self.draining {
+                    return;
+                }
+                if s.openvpn.client_cert {
+                    s.step = Step::Cert;
+                    s.need = Some(Need::Cert);
+                    self.report(&id, EngineEvent::Prompt(certificate_prompt()));
+                } else {
+                    self.launch(&id, None).await;
+                }
+            }
         }
+    }
+
+    /// B46: openvpn would close its tun and reopen it as nobody, which
+    /// macOS refuses. Stop it; once it is gone a fresh openvpn opens the
+    /// same tun as root. What was applied went with the old tun (TunReset).
+    /// Linux would keep CAP_NET_ADMIN and reopen `tkN`; one path for both.
+    fn respawn(&mut self, id: &TunnelId) {
+        let generation = self.generation;
+        self.generation += 1;
+        let s = self.sessions.get_mut(id).expect("session");
+        let Some(p) = s.proc.as_mut() else {
+            return;
+        };
+        tracing::info!(tunnel = %id.0, "pushed options changed on restart; starting a fresh openvpn");
+        // Lines and the exit of the old openvpn carry the old generation:
+        // dropped from here on (its `>FATAL` included).
+        s.generation = generation;
+        s.step = Step::Respawn;
+        s.need = None;
+        s.push.clear();
+        s.auth_failed = None;
+        s.release = true;
+        p.mgmt = None;
+        p.held = false;
+        let handle = p.handle.clone();
+        handle.request_stop();
+        let tx = self.proc_tx.clone();
+        let rid = id.clone();
+        tokio::spawn(async move {
+            handle.exited().await;
+            let _ = tx.send(FromProc {
+                id: rid,
+                generation,
+                event: ProcEvent::Replaced,
+            });
+        });
+        self.report(id, EngineEvent::TunReset);
     }
 
     async fn line(&mut self, id: &TunnelId, line: &str) {
@@ -1045,7 +1119,11 @@ impl Actor {
                 self.state(id, state);
             }
         } else if let Some(rest) = line.strip_prefix(">LOG:") {
-            if let Some(opts) = rest.splitn(3, ',').nth(2).and_then(push_options) {
+            let msg = rest.splitn(3, ',').nth(2).unwrap_or_default();
+            if msg.starts_with(TUN_REOPEN) && s.step == Step::Connecting {
+                return self.respawn(id);
+            }
+            if let Some(opts) = push_options(msg) {
                 s.push.extend(opts);
             }
         } else if let Some(rest) = line.strip_prefix(">INFO:") {

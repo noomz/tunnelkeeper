@@ -3,5 +3,5 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openvpn openssl \
  && rm -rf /var/lib/apt/lists/*
-COPY entrypoint.sh auth.sh server.conf /fake/
+COPY entrypoint.sh auth.sh connect.sh server.conf /fake/
 ENTRYPOINT ["/fake/entrypoint.sh"]

@@ -473,8 +473,12 @@ impl<P: Platform, E: Engines> Tunnels<P, E> {
                 if !matches!(event, EngineEvent::Prompt(_)) {
                     self.cancel_prompt(st, &id);
                 }
-                if matches!(event, EngineEvent::Configured(_) | EngineEvent::Resumed)
-                    && let Some(slot) = st.slots.get_mut(&id)
+                // Past authentication, or a fresh Engine session (TunReset,
+                // B46 respawn): a re-ask is not a rejection.
+                if matches!(
+                    event,
+                    EngineEvent::Configured(_) | EngineEvent::Resumed | EngineEvent::TunReset
+                ) && let Some(slot) = st.slots.get_mut(&id)
                 {
                     slot.secrets.confirmed();
                 }
