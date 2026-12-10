@@ -51,7 +51,7 @@ engines() {
         apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null
         cp -a /src /tmp/src && cd /tmp/src
         engines/deps-ubuntu.sh >/dev/null
-        engines/build.sh /out/'"$id"
+        engines/build.sh /out/'"$id" >&2 # stdout = this function's answer
     fi
   fi
   [ -x "$dir/$id/bin/$platform/charon" ] || die "no Engines in $dir/$id/bin/$platform"
