@@ -1,0 +1,30 @@
+name: osv
+
+# Weekly OSV scan over engines/engines.lock (T37, SPEC §C.pkg Security): ci/osv_scan.sh → ci/osv_issues.sh.
+# A hit opens or updates one issue per Engine source + pinned version (ids already in the issue: no change).
+# A scan it cannot trust (mapping vs lock, missing tag, canary with 0 hits, OSV error) fails the run instead
+# of reporting clean. Sources OSV does not cover are listed in the job summary on every run.
+
+on:
+  schedule:
+    - cron: '23 4 * * 1' # Monday 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: osv_scan
+        run: ci/osv_scan.sh > "$RUNNER_TEMP/osv.json"
+      - name: osv_issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: ci/osv_issues.sh "$RUNNER_TEMP/osv.json" >> "$GITHUB_STEP_SUMMARY"
