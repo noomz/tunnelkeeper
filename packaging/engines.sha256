@@ -11,3 +11,4 @@
 #   2. the engines workflow publishes engines-<hash> on main; run packaging/engines-pin.sh engines-<hash>
 #      and commit the pin.
 d346c0e8044d113e01c36dd0ad80b44d651f2e1bda955e16987cace58518ab7d  engines-c939833fb1fa0f4e.tar.gz
+f514b5d4a1e4d6a17c96da37d5bdddfda91f09fcdfd02824ed08678ad1d40e8b  engines-877c6b2e3d78dbef.tar.gz
