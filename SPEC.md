@@ -103,6 +103,7 @@ Done rows (42: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T53 | . | charon XAuth re-ask (B45): repeated `CPRQ(X_USER X_PWD)` in one IKE_SA after an answer → Auth at once (stop attempt, `failed auth_failed`, no 30 s wait); §C.arch IKEv1 failure mapping amended (spec skill); L0 test from the 2026-12-10 kwi log sequence | V40,I.engine |
 | T54 | . | openvpn restart with changed push (B46): `Pulled options changed … reopen TUN` / `Cannot open utun device` after `RECONNECTING` → Transport + respawn (not FATAL → Crashed), or keep utun by other means (pick + record in §C.engine; `--user nobody` stays, §C.arch); L1 fake server pushes new `ifconfig` on reconnect; check same on Linux `tkN` | V41,V34,I.engine |
 | T55 | . | GUI connect feedback (§C.gui, user 2026-12-10): status window per Tunnel (stage, elapsed, result, Try again) + "Connecting to …" notification + stage text in menu row; mockups first; extend V39's window list with the status window (spec skill); macOS + Linux run | V39,V32,I.api |
+| T56 | . | GUI Profile details window (§C.gui, user 2026-12-10): read-only per-Profile settings in plain words (IPsec phase 1/2 like FortiClient Advanced), edit hint; mockups first; extend V39's window list (spec skill); macOS + Linux run | V39,I.profile,I.api |
 
 ## §B — bugs
 
