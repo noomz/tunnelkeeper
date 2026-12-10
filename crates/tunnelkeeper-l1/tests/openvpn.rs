@@ -383,7 +383,11 @@ async fn pushed_change_on_restart_respawns() {
     })
     .await;
     let now = addrs();
-    assert_eq!(now.matches(" inet ").count(), 1, "old address reverted: {now}");
+    assert_eq!(
+        now.matches(" inet ").count(),
+        1,
+        "old address reverted: {now}"
+    );
     let dns = lab.daemon.link_dns(&lab.net, &tun);
     assert!(dns.servers.iter().any(|s| s == "10.8.0.54"), "{dns:?}");
     assert_eq!(lab.net.route_dev("10.9.0.7").as_deref(), Some(tun.as_str()));
@@ -394,7 +398,10 @@ async fn pushed_change_on_restart_respawns() {
     let states = d.states(&id);
     assert!(!states.contains(&TunnelState::Failed), "{states:?}");
     assert_eq!(
-        states.iter().filter(|s| **s == TunnelState::NeedsInput).count(),
+        states
+            .iter()
+            .filter(|s| **s == TunnelState::NeedsInput)
+            .count(),
         1,
         "one prompt, at first connect: {states:?}"
     );
