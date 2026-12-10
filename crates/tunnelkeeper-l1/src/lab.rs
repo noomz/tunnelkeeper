@@ -19,6 +19,9 @@ pub const GATEWAY: &str = "10.231.0.1";
 pub const GATEWAY6: &str = "fd00:231::1";
 pub const CLIENT: &str = "10.231.0.2";
 
+/// Ubuntu/Debian/Arch CA bundle path (§C.engine: openconnect `--cafile`).
+const SYSTEM_CA: &str = "/etc/ssl/certs/ca-certificates.crt";
+
 /// Field order = drop order: Daemon units stop before the fake and the
 /// netns go away.
 pub struct Lab {
@@ -68,6 +71,18 @@ impl Lab {
     /// Starts the fake `tk-l1-<fake>` with `env` + `args`, wires it, starts
     /// the Daemon.
     pub fn new(fake: &str, env: &[(&str, &str)], args: &[&str]) -> Self {
+        Self::build(fake, env, args, None)
+    }
+
+    /// As [`Lab::new`] with no env or args; waits for `ready` in the fake's
+    /// log, then binds the fake's file `ca` over the system CA bundle in the
+    /// Daemon unit: the file the Daemon gives openconnect as `--cafile`
+    /// when a Profile has no pin (daemon `openconnect::codec::CAFILE`).
+    pub fn with_ca(fake: &str, ready: &str, ca: &str) -> Self {
+        Self::build(fake, &[], &[], Some((ready, ca)))
+    }
+
+    fn build(fake: &str, env: &[(&str, &str)], args: &[&str], ca: Option<(&str, &str)>) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         watchdog(done.clone());
         let net = Netns::new();
@@ -103,7 +118,15 @@ impl Lab {
         fake.ip(&["route", "add", "default", "dev", "gw0"]);
         // Fakes whose start needs the network wait for this (openvpn-as).
         fake.sh("touch /tk-l1-net-ready");
-        let daemon = Daemon::start(&net);
+        let daemon = match ca {
+            None => Daemon::start(&net),
+            Some((ready, path)) => {
+                fake.wait_log(ready, Duration::from_secs(30));
+                let pem = fake.read(path);
+                assert!(pem.contains("BEGIN CERTIFICATE"), "{path}: {pem}");
+                Daemon::start_with(&net, &[(SYSTEM_CA, &pem)])
+            }
+        };
         Self {
             daemon,
             fake,
