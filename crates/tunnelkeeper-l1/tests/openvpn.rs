@@ -351,6 +351,60 @@ async fn reconnect_holds_routes() {
     lab.until_state(&base, Duration::from_secs(5));
 }
 
+/// V41 (B46): the Gateway pushes another address (+ DNS) on reconnect.
+/// openvpn would reopen its tun; the Daemon starts a fresh openvpn
+/// instead, which logs in with the stored answer. The Tunnel goes
+/// `reconnecting` -> `up` with the new address and DNS, the old address
+/// gone, never `failed`, no second prompt.
+#[tokio::test]
+#[ignore = "L1: root"]
+async fn pushed_change_on_restart_respawns() {
+    let lab = fake();
+    let base = lab.state();
+    let mut d = Driver::new(&lab.daemon).await;
+    let (id, tun) = up(&lab, &mut d, "").await;
+    let addrs = || lab.net.ip(&["-4", "-o", "addr", "show", "dev", &tun]);
+    let old = addrs();
+    assert!(!old.contains("10.8.0.77/"), "{old}");
+    assert_eq!(attempts(&lab), 1);
+
+    lab.fake.sh("echo 10.8.0.77 > /fake/next-ip");
+    lab.gateway_reachable(false);
+    d.until_state(
+        &id,
+        &creds(),
+        Duration::from_secs(40),
+        TunnelState::Reconnecting,
+    )
+    .await;
+    lab.gateway_reachable(true);
+    d.until(&id, &creds(), UP, |t| {
+        t.state == TunnelState::Up && addrs().contains("inet 10.8.0.77/24")
+    })
+    .await;
+    let now = addrs();
+    assert_eq!(now.matches(" inet ").count(), 1, "old address reverted: {now}");
+    let dns = lab.daemon.link_dns(&lab.net, &tun);
+    assert!(dns.servers.iter().any(|s| s == "10.8.0.54"), "{dns:?}");
+    assert_eq!(lab.net.route_dev("10.9.0.7").as_deref(), Some(tun.as_str()));
+    let log = lab.daemon.log();
+    assert!(log.contains("starting a fresh openvpn"), "respawn path");
+    // Old openvpn on reconnect + the fresh one: both with the stored answer.
+    assert_eq!(attempts(&lab), 3);
+    let states = d.states(&id);
+    assert!(!states.contains(&TunnelState::Failed), "{states:?}");
+    assert_eq!(
+        states.iter().filter(|s| **s == TunnelState::NeedsInput).count(),
+        1,
+        "one prompt, at first connect: {states:?}"
+    );
+    assert_eq!(lab.daemon.pids_named("openvpn").len(), 1);
+
+    d.disconnect(&id).await;
+    d.until_removed(&id, Duration::from_secs(15)).await;
+    lab.until_state(&base, Duration::from_secs(5));
+}
+
 /// V2: with a Full Tunnel up, every change in the client netns is one the
 /// Daemon journalled: static routes it added, kernel routes on its own
 /// tun, its tun, DNS only on its tun. openvpn (`-noexec`) adds nothing.
