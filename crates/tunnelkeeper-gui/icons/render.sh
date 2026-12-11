@@ -3,7 +3,6 @@
 # and, for icon.icns, macOS iconutil. Outputs are committed; builds never run this.
 #   app.svg        the app icon (one simple silhouette, so one master serves every size)
 #   tray-*.svg     22 pt tray glyphs; *_template = macOS template images (black + alpha only)
-#   menu-*.svg     menu row state dots (T55), 18 pt @2x, coloured on both OS
 #   notify-*.svg   notification pictures per outcome (T55): macOS attachment, Linux icon
 set -eu
 cd "$(dirname "$0")"
@@ -24,9 +23,6 @@ for s in idle connecting up needs_input; do
   png "tray-${s}_template" 44 "tray/${s}_template.png"
 done
 
-for s in off busy up failed input; do
-  png "menu-$s" 36 "menu/$s.png"
-done
 for s in progress success failure; do
   png "notify-$s" 128 "notify/$s.png"
 done

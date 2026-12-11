@@ -236,7 +236,7 @@ pub enum Dot {
     Input,
 }
 
-/// The state as a text symbol, for menus that show no images (Linux AppIndicator).
+/// The state as a text symbol leading a Profile row: menu item images show on neither OS.
 pub fn glyph(d: Dot) -> &'static str {
     match d {
         Dot::Off => "○",
