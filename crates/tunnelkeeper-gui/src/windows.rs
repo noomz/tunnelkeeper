@@ -440,14 +440,7 @@ pub async fn profile_view(st: State<'_, Windows>, name: String) -> Result<Profil
                 .collect(),
         ),
     };
-    let saved =
-        tauri::async_runtime::spawn_blocking(move || match tunnelkeeper_keychain::store() {
-            Some(s) => s
-                .fields(&name)
-                .map(|l| settings::saved(&l))
-                .map_err(|e| crate::model::clean(&e.to_string())),
-            None => Err("Saving credentials is switched off.".into()),
-        })
+    let saved = tauri::async_runtime::spawn_blocking(move || saved_fields(&name))
         .await
         .map_err(|e| e.to_string())?;
     Ok(ProfileView {
@@ -456,6 +449,27 @@ pub async fn profile_view(st: State<'_, Windows>, name: String) -> Result<Profil
         rev,
         saved,
     })
+}
+
+/// The Profile's saved fields in words; Err = plain words, the detail goes to the log.
+fn saved_fields(name: &str) -> Result<Vec<SavedField>, String> {
+    let Some(store) = tunnelkeeper_keychain::store() else {
+        return Err("Saving credentials is switched off.".into());
+    };
+    store
+        .fields(name)
+        .map(|l| settings::saved(&l))
+        .map_err(|e| {
+            eprintln!("settings: {name}: {e}");
+            match e {
+                tunnelkeeper_keychain::StoreError::Unavailable(_) => {
+                    "Your keychain is not available right now.".into()
+                }
+                tunnelkeeper_keychain::StoreError::Other(_) => {
+                    "Your keychain could not be read.".into()
+                }
+            }
+        })
 }
 
 /// Connect or Disconnect from the details header.

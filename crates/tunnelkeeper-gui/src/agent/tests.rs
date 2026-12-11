@@ -885,7 +885,7 @@ async fn delete_sends_shown_rev_and_forgets() {
     .await;
     assert_eq!(
         rx.await.unwrap(),
-        Err("It is in use: disconnect it first.".into())
+        Err("It is in use. Disconnect it first.".into())
     );
 }
 
@@ -931,4 +931,31 @@ async fn profiles_list_rows() {
         (get("lab").dot, get("lab").action),
         ("off", Some("connect"))
     );
+}
+
+/// Linux run 2026-12-11: with the Daemon gone the client's mirror is stale; Settings must say
+/// "not reachable" instead of listing it.
+#[tokio::test]
+async fn profiles_list_is_none_while_the_daemon_is_gone() {
+    let rig = Rig::new();
+    let peer = Peer::accept(&rig.listener, snap()).await;
+    let (tx, rx) = oneshot::channel();
+    rig.tx.send(Cmd::Profiles(tx)).unwrap();
+    assert!(rx.await.unwrap().is_some());
+    // Daemon stopped: its socket goes away with it.
+    std::fs::remove_file(rig._dir.path().join("tk.sock")).unwrap();
+    drop(peer);
+    for _ in 0..300 {
+        if !matches!(*rig.link.lock().unwrap(), Some(Link::Up)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (tx, rx) = oneshot::channel();
+    rig.tx.send(Cmd::Profiles(tx)).unwrap();
+    let r = tokio::time::timeout(WAIT, rx)
+        .await
+        .expect("no reply")
+        .unwrap();
+    assert!(r.is_none(), "{r:?}");
 }

@@ -17,7 +17,8 @@ html:not(.linux) .sec { padding-top: 34px; }
 .group { background: var(--field); border: 1px solid var(--sep); border-radius: 10px; padding: 2px 12px; margin-bottom: 10px; }
 .group .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; margin: 0; border-bottom: 1px solid var(--sep); }
 .group .row:last-child { border-bottom: 0; }
-.group .row > span { font-size: 13px; color: var(--fg); font-weight: 400; margin: 0; display: inline; }
+.group .row > span { font-size: 13px; color: var(--fg); font-weight: 400; margin: 0; display: inline; flex: 1; min-width: 0; }
+.group .row > button { flex: none; }
 input[type=checkbox].sw { appearance: none; -webkit-appearance: none; width: 32px; height: 19px; border-radius: 99px; background: var(--btn); position: relative; margin: 0; flex: none; }
 input[type=checkbox].sw:checked { background: var(--accent); }
 input[type=checkbox].sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
@@ -52,7 +53,8 @@ html:not(.linux) .pdet { padding-top: 34px; }
 .kv2 b { font-weight: 500; white-space: pre-line; word-break: break-word; -webkit-user-select: text; user-select: text; }
 .stale { color: var(--warn); }
 .pfoot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 10px; margin-top: 8px; }
-.pfoot code { white-space: nowrap; }
+.pfoot .fine { min-width: 0; }
+.pfoot code { overflow-wrap: anywhere; }
 .pfoot code, .fine code { font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; background: var(--code-bg); border-radius: 5px; padding: 1px 5px; -webkit-user-select: all; user-select: all; }
 .linkdanger { background: none; color: var(--danger); min-width: 0; padding: 0 4px; white-space: nowrap; margin-left: auto; }
 .confirm { background: var(--field); border: 1px solid var(--sep); border-radius: 10px; padding: 12px; margin: 10px 0; }
