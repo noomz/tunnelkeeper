@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::block_in_place;
 use tunnelkeeper_api::wire::{
     AnswerValues, Command, Event, PromptField, PromptId, PromptInfo, PromptKind, PromptOutcome,
@@ -54,11 +55,19 @@ pub async fn connect(socket: &Path, profile: String, opts: Options) -> ExitCode 
         vault.offer(&field, value);
     }
     let mut reader = Reader::spawn();
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    // Installed here, not at first poll as `tokio::signal::ctrl_c()` does: a
+    // request that ends on its first poll would leave SIGINT killing the CLI
+    // until the next `select!`, after "connecting to" (T59).
+    let mut sigint = match signal(SignalKind::interrupt()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tunnelkeeper: connect {profile}: cannot handle Ctrl-C: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let reply = tokio::select! {
         r = client.request(Command::Connect { profile: profile.clone() }) => r,
-        _ = &mut ctrl_c => {
+        _ = sigint.recv() => {
             println!("Detached before the Daemon answered; see `tunnelkeeper status`.");
             return ExitCode::from(DETACHED);
         }
@@ -90,7 +99,7 @@ pub async fn connect(socket: &Path, profile: String, opts: Options) -> ExitCode 
             s.on_answer(r.map(|_| ()), client.mirror(), &mut reader);
         }
         tokio::select! {
-            _ = &mut ctrl_c => return s.detach(),
+            _ = sigint.recv() => return s.detach(),
             u = client.next_update() => {
                 let done = match u {
                     Ok(Update::Event(e)) => {
