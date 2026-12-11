@@ -18,6 +18,26 @@ Description: VPN tunnel manager: Daemon, CLI and bundled Engines
  OpenConnect and strongSwan charon Engines ship in /usr/libexec/tunnelkeeper
  and are checked against the sha256 built into the Daemon before every start.
 
+Package: tunnelkeeper
+Version: 0.1.1
+Architecture: arm64
+Maintainer: noomz <noomz@users.noreply.github.com>
+Installed-Size: 29826
+Depends: libc6 (>= 2.39), libgcc-s1 (>= 4.2), adduser | passwd
+Filename: pool/main/t/tunnelkeeper/tunnelkeeper_0.1.1_arm64.deb
+Size: 8367772
+MD5sum: b5c3c409615e5ae31d6acb2c237dda77
+SHA1: c156235eff4e568c8d816aa9dc4f99f956e6e921
+SHA256: 0021057f8e91c662a541017ce08a98f04ae677e5a022555f57cd66a2b0bc2f62
+Section: net
+Priority: optional
+Homepage: https://github.com/noomz/tunnelkeeper
+Description: VPN tunnel manager: Daemon, CLI and bundled Engines
+ Tunnelkeeper runs OpenVPN, OpenConnect (GlobalProtect, AnyConnect) and IPsec
+ tunnels from one root Daemon (systemd unit) and a CLI. The OpenVPN,
+ OpenConnect and strongSwan charon Engines ship in /usr/libexec/tunnelkeeper
+ and are checked against the sha256 built into the Daemon before every start.
+
 Package: tunnelkeeper-gui
 Version: 0.1.0
 Architecture: arm64
@@ -30,6 +50,26 @@ Size: 3233524
 MD5sum: 901378f099fc37033589b87b5f95c7c9
 SHA1: bb7587bc39423f19f9c5c23f195bc4a01330d855
 SHA256: 0e96d8c5422464cedd628cb6dc8ed068fe143d76d2ba906449797846ddab5967
+Section: net
+Priority: optional
+Homepage: https://github.com/noomz/tunnelkeeper
+Description: VPN tunnel manager: tray GUI
+ Per-user tray app for the Tunnelkeeper Daemon: connect and disconnect tunnels,
+ answer prompts and complete SAML logins (GlobalProtect callback links). Starts
+ at login through /etc/xdg/autostart.
+
+Package: tunnelkeeper-gui
+Version: 0.1.1
+Architecture: arm64
+Maintainer: noomz <noomz@users.noreply.github.com>
+Installed-Size: 12595
+Depends: tunnelkeeper (= 0.1.1), libc6 (>= 2.39), libcairo-gobject2 (>= 1.10.0), libcairo2 (>= 1.10.0), libdbus-1-3 (>= 1.9.14), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libpango-1.0-0 (>= 1.14.0), libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.41.90), libayatana-appindicator3-1
+Recommends: xdg-utils
+Filename: pool/main/t/tunnelkeeper-gui/tunnelkeeper-gui_0.1.1_arm64.deb
+Size: 3232700
+MD5sum: 6bf9cfdd3de1aca51b3542e121455495
+SHA1: 6794ada240d8bd6712561c23b2e98e10dd989f66
+SHA256: 793aa3ce138c7862aa683186921262527219cd04ae5c3fef6139d5cf016b3520
 Section: net
 Priority: optional
 Homepage: https://github.com/noomz/tunnelkeeper
