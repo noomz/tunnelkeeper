@@ -26,6 +26,7 @@ tunnelkeeper-api.workspace = true
 tunnelkeeper-import = { path = "../tunnelkeeper-import" }
 tunnelkeeper-keychain = { path = "../tunnelkeeper-keychain" }
 tunnelkeeper-platform.workspace = true
+tunnelkeeper-profile = { path = "../tunnelkeeper-profile" }
 zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

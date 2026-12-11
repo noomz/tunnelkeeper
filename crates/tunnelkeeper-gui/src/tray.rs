@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use std::collections::BTreeSet;
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Wry, include_image};
 use tokio::sync::mpsc;
@@ -15,7 +15,7 @@ use crate::agent::{Cmd, Ui};
 #[cfg(target_os = "macos")]
 use crate::lifecycle;
 use crate::model::{self, Click, Icon, Link, Note, NoteAction, NoteKind, Row};
-use crate::{autostart, windows};
+use crate::windows;
 
 const TRAY: &str = "main";
 
@@ -44,8 +44,7 @@ type Last = (Link, Option<Mirror>, BTreeSet<TunnelId>);
 #[derive(Default)]
 pub struct State {
     shown: Mutex<Option<(Icon, Vec<Row>)>>,
-    login: Mutex<Option<bool>>,
-    /// What the menu was last built from, to rebuild it when only the login row changes.
+    /// What the menu was last built from, to rebuild it after a setup step.
     last: Mutex<Option<Last>>,
 }
 
@@ -59,7 +58,6 @@ pub fn build(app: &AppHandle, tx: mpsc::UnboundedSender<Cmd>) -> tauri::Result<(
     #[cfg(target_os = "linux")]
     app.manage(tunnelkeeper_platform::linux_notify::Notifier::default());
     listen_to_notifications(app, tx.clone());
-    refresh_login(app);
     TrayIconBuilder::with_id(TRAY)
         .icon(image(Icon::Idle))
         .icon_as_template(cfg!(target_os = "macos"))
@@ -85,8 +83,7 @@ fn click(app: &AppHandle, tx: &mpsc::UnboundedSender<Cmd>, c: Click) {
         Click::Status(p) => send(Cmd::Status(p)),
         Click::DisconnectAll => send(Cmd::DisconnectAll),
         Click::Prompt(p) => send(Cmd::OpenPrompt(PromptId(p))),
-        Click::Forget(p) => windows::open_forget(app, &p),
-        Click::StartAtLogin => toggle_login(app),
+        Click::Settings => windows::open_settings(app),
         Click::About => windows::open_about(app),
         Click::Quit => app.exit(0),
         Click::MoveToApplications => windows::open_move(app),
@@ -94,14 +91,9 @@ fn click(app: &AppHandle, tx: &mpsc::UnboundedSender<Cmd>, c: Click) {
         Click::Register => setup(app, |app| lifecycle::state(app).register()),
         #[cfg(target_os = "macos")]
         Click::OpenLoginItems => tunnelkeeper_platform::macos_service::open_login_items_settings(),
-        #[cfg(target_os = "macos")]
-        Click::InstallCli => setup(app, |app| {
-            let note = lifecycle::install_cli(&lifecycle::state(app));
-            tell(app, &note);
-        }),
         // The menu offers these on macOS only.
         #[cfg(not(target_os = "macos"))]
-        Click::Register | Click::OpenLoginItems | Click::InstallCli => {}
+        Click::Register | Click::OpenLoginItems => {}
     }
 }
 
@@ -118,14 +110,13 @@ fn setup(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
     });
 }
 
-/// macOS menu parts: the guide while no Daemon answers (V28: asked only then), Install CLI.
+/// macOS menu parts: the guide while no Daemon answers (V28: asked only then).
 fn extras(app: &AppHandle, link: &Link) -> model::Extras {
     #[cfg(target_os = "macos")]
     {
         let lc = lifecycle::state(app);
         model::Extras {
             setup: (*link == Link::NoDaemon).then(|| model::guide(&lc.facts())),
-            install_cli: lc.bundle().is_some(),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -135,24 +126,13 @@ fn extras(app: &AppHandle, link: &Link) -> model::Extras {
     }
 }
 
-/// Re-reads the login state, e.g. after the first run turned it on.
-pub fn refresh_login(app: &AppHandle) {
-    *lock(&app.state::<State>().login) = autostart::is_on();
-}
-
-fn toggle_login(app: &AppHandle) {
-    let on = autostart::is_on().unwrap_or(false);
-    if let Err(e) = autostart::set(!on) {
-        notify(
-            app,
-            &Note::Refused("Start at login".into(), model::clean(&e)),
-        );
-    }
-    refresh_login(app);
-    let last = lock(&app.state::<State>().last).clone();
-    if let Some((link, m, answered)) = last {
-        show(app, &link, m.as_ref(), &answered, true);
-    }
+/// Install CLI from Settings (T60): same result path as before (T33), off the main thread.
+#[cfg(target_os = "macos")]
+pub fn install_cli(app: &AppHandle) {
+    setup(app, |app| {
+        let note = lifecycle::install_cli(&lifecycle::state(app));
+        tell(app, &note);
+    });
 }
 
 /// Rebuilds icon and menu if they changed (`force`: a click already flipped a check mark).
@@ -165,7 +145,7 @@ fn show(
 ) {
     let state = app.state::<State>();
     let icon = model::icon(link, m);
-    let rows = model::menu(link, m, *lock(&state.login), &extras(app, link), answered);
+    let rows = model::menu(link, m, &extras(app, link), answered);
     let mut shown = lock(&state.shown);
     if !force && shown.as_ref() == Some(&(icon, rows.clone())) {
         return;
@@ -208,7 +188,10 @@ fn text(s: &str) -> String {
 fn item(app: &AppHandle, row: &Row) -> tauri::Result<Box<dyn IsMenuItem<Wry>>> {
     Ok(match row {
         Row::Text(s) => Box::new(MenuItem::new(app, text(s), false, None::<&str>)?),
-        Row::Item(s, c) => Box::new(MenuItem::with_id(app, c.id(), text(s), true, None::<&str>)?),
+        Row::Item(s, c) => {
+            let key = (*c == Click::Settings).then_some("CmdOrCtrl+,");
+            Box::new(MenuItem::with_id(app, c.id(), text(s), true, key)?)
+        }
         // The state leads the label as a symbol: item images show on neither OS (macOS 27 status
         // menu draws none; Linux AppIndicator's dbusmenu exports none for muda's icon items).
         Row::Profile(s, d, c) => Box::new(MenuItem::with_id(
@@ -218,22 +201,7 @@ fn item(app: &AppHandle, row: &Row) -> tauri::Result<Box<dyn IsMenuItem<Wry>>> {
             c.is_some(),
             None::<&str>,
         )?),
-        Row::Check(s, on, c) => Box::new(CheckMenuItem::with_id(
-            app,
-            c.id(),
-            text(s),
-            true,
-            *on,
-            None::<&str>,
-        )?),
         Row::Separator => Box::new(PredefinedMenuItem::separator(app)?),
-        Row::Sub(s, rows) => {
-            let sub = Submenu::new(app, text(s), true)?;
-            for r in rows {
-                sub.append(item(app, r)?.as_ref())?;
-            }
-            Box::new(sub)
-        }
     })
 }
 

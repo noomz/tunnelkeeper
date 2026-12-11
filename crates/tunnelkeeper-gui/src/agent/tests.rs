@@ -570,6 +570,17 @@ impl Rig {
             .flatten()
     }
 
+    /// Sets the switches and waits until the task has them (commands run in order).
+    async fn prefs(&self, p: Prefs) {
+        self.tx.send(Cmd::Prefs(p)).unwrap();
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Profiles(tx)).unwrap();
+        tokio::time::timeout(WAIT, rx)
+            .await
+            .expect("no reply")
+            .unwrap();
+    }
+
     fn side(&self) -> Vec<Side> {
         self.side.lock().unwrap().clone()
     }
@@ -705,4 +716,219 @@ async fn answer_by_another_client_means_signing_in() {
     peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
         .await;
     stage_reaches(&rig, crate::status::Stage::Sign).await;
+}
+
+// ---- Settings (T60) ----
+
+fn all_off() -> Prefs {
+    Prefs {
+        progress_window: false,
+        notify_connecting: false,
+        notify_connected: false,
+        notify_problems: false,
+    }
+}
+
+/// V44: with every switch off, another Client's failure stays quiet, but this GUI's own Connect
+/// still shows its prompt window, and its failure (no window open) still posts.
+#[tokio::test]
+async fn settings_never_hide_prompts_or_own_failures() {
+    let mut rig = Rig::new();
+    let mut peer = Peer::accept(
+        &rig.listener,
+        snapshot(
+            vec![],
+            vec![],
+            vec![profile("corp", true), profile("lab", true)],
+        ),
+    )
+    .await;
+    rig.prefs(all_off()).await;
+    peer.event(Event::Tunnel(tunnel(2, "lab", TunnelState::Connecting)))
+        .await;
+    peer.event(Event::Tunnel(tunnel(2, "lab", TunnelState::Failed)))
+        .await;
+
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    let r = peer.request().await;
+    peer.send(DaemonMsg::Reply(Reply {
+        tunnel: Some(TunnelId::new(1, 1)),
+        ..Reply::ok(r.id)
+    }))
+    .await;
+    // No progress window, no "Connecting" note.
+    assert_eq!(rig.side(), []);
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    let id = rig
+        .raise(&mut peer, prompt(1, 1, Some(7), password()))
+        .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::NeedsInput)))
+        .await;
+    // First UI event: the prompt (the lab failure posted nothing).
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    peer.event(Event::PromptClosed {
+        id: id.clone(),
+        outcome: PromptOutcome::Cancelled,
+        by: None,
+    })
+    .await;
+    assert_eq!(rig.ev().await, Ev::Close(id));
+    let mut failed = tunnel(1, "corp", TunnelState::Failed);
+    failed.reason = Some(FailReason::AuthNeeded);
+    peer.event(Event::Tunnel(failed)).await;
+    assert_eq!(
+        rig.ev().await,
+        Ev::Note(Note::Failed("corp".into(), Some(FailReason::AuthNeeded)))
+    );
+}
+
+/// With the progress window on, the window shows the failure: the switch may hide the note.
+#[tokio::test]
+async fn own_failure_in_an_open_window_follows_the_switch() {
+    let mut rig = Rig::new();
+    let mut peer = Peer::accept(&rig.listener, snap()).await;
+    rig.prefs(Prefs {
+        notify_problems: false,
+        ..Prefs::default()
+    })
+    .await;
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    let r = peer.request().await;
+    peer.send(DaemonMsg::Reply(Reply {
+        tunnel: Some(TunnelId::new(1, 1)),
+        ..Reply::ok(r.id)
+    }))
+    .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Failed)))
+        .await;
+    stage_reaches(&rig, crate::status::Stage::FailAuth).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), rig.ev.recv())
+            .await
+            .is_err(),
+        "no note"
+    );
+}
+
+/// Import… (T27 rules): the file's credentials answer the Tunnel's prompt without the user and
+/// are saved only once it is up (V33).
+#[tokio::test]
+async fn imported_credentials_answer_and_are_saved_after_up() {
+    let rig = Rig::new();
+    let mut peer = Peer::accept(&rig.listener, snap()).await;
+    let offers = vec![(
+        "password".to_owned(),
+        zeroize::Zeroizing::new("pw".to_owned()),
+    )];
+    rig.tx
+        .send(Cmd::ConnectWith("corp".into(), offers))
+        .unwrap();
+    let r = peer.request().await;
+    peer.send(DaemonMsg::Reply(Reply {
+        tunnel: Some(TunnelId::new(1, 1)),
+        ..Reply::ok(r.id)
+    }))
+    .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    peer.event(Event::Prompt(prompt(1, 1, Some(7), password())))
+        .await;
+    assert_eq!(peer.accept_answer().await.0["password"], "pw");
+    assert_eq!(rig.items_after(200).await, 0, "not before up");
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Up)))
+        .await;
+    assert_eq!(rig.items_after(2000).await, 1);
+    assert_eq!(rig.store.items()[0].2, "pw");
+}
+
+/// Delete…: the rev the user saw goes as `base_rev`; saved credentials go too; a live Tunnel
+/// is refused in plain words.
+#[tokio::test]
+async fn delete_sends_shown_rev_and_forgets() {
+    let rig = Rig::new();
+    rig.store.put("corp", "password", "pw").unwrap();
+    let mut peer = Peer::accept(&rig.listener, snap()).await;
+    let (tx, rx) = oneshot::channel();
+    rig.tx
+        .send(Cmd::ProfileDelete("corp".into(), "r1".into(), tx))
+        .unwrap();
+    let r = peer.request().await;
+    assert_eq!(
+        r.command,
+        Command::ProfileDelete {
+            name: "corp".into(),
+            base_rev: Some("r1".into())
+        }
+    );
+    peer.send(DaemonMsg::Reply(Reply::ok(r.id))).await;
+    assert_eq!(rx.await.unwrap(), Ok(()));
+    for _ in 0..200 {
+        if rig.store.items().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(rig.store.items().is_empty());
+
+    let (tx, rx) = oneshot::channel();
+    rig.tx
+        .send(Cmd::ProfileDelete("corp".into(), "r2".into(), tx))
+        .unwrap();
+    let r = peer.request().await;
+    peer.send(DaemonMsg::Reply(Reply::err(
+        Some(r.id),
+        ApiError::new(ErrorCode::ProfileBusy),
+    )))
+    .await;
+    assert_eq!(
+        rx.await.unwrap(),
+        Err("It is in use: disconnect it first.".into())
+    );
+}
+
+/// The Profiles list: state words as in the menu; Connect only for a valid idle Profile.
+#[tokio::test]
+async fn profiles_list_rows() {
+    let rig = Rig::new();
+    let mut peer = Peer::accept(
+        &rig.listener,
+        snapshot(
+            vec![tunnel(1, "corp", TunnelState::Up)],
+            vec![],
+            vec![
+                profile("corp", true),
+                profile("bad", false),
+                profile("lab", true),
+            ],
+        ),
+    )
+    .await;
+    peer.quiet().await;
+    let (tx, rx) = oneshot::channel();
+    rig.tx.send(Cmd::Profiles(tx)).unwrap();
+    let rows = rx.await.unwrap().unwrap();
+    let get = |n: &str| rows.iter().find(|r| r.name == n).unwrap().clone();
+    assert_eq!(
+        rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["bad", "corp", "lab"]
+    );
+    assert_eq!(
+        (
+            get("corp").dot,
+            get("corp").state.as_str(),
+            get("corp").action
+        ),
+        ("up", "Connected", Some("disconnect"))
+    );
+    assert_eq!(
+        (get("bad").state.as_str(), get("bad").action),
+        ("Invalid Profile", None)
+    );
+    assert_eq!(
+        (get("lab").dot, get("lab").action),
+        ("off", Some("connect"))
+    );
 }

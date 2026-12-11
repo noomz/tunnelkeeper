@@ -1,0 +1,22 @@
+{
+  "identifier": "settings",
+  "description": "Settings window: switches, Profiles (read-only details, Forget, Import, Delete), Command-line tool, About (T60). No prompt answers.",
+  "windows": [
+    "settings-*"
+  ],
+  "permissions": [
+    "allow-settings-view",
+    "allow-settings-set",
+    "allow-settings-profiles",
+    "allow-profile-view",
+    "allow-profile-action",
+    "allow-profile-forget",
+    "allow-profile-delete",
+    "allow-profile-import",
+    "allow-import-connect",
+    "allow-cli-install",
+    "allow-about-view",
+    "allow-about-site",
+    "allow-close-window"
+  ]
+}

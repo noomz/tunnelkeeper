@@ -83,7 +83,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V41: openvpn restart whose pushed options change (new `ifconfig`, routes, DNS) never ends Tunnel: no `>FATAL` from tun reopen as `nobody`; Engine respawned (fresh utun), Tunnel `reconnecting` → `up` with new address, routes + DNS re-applied, old ones reverted. test: `pushed_change_on_restart_respawns` (L0 mgmt fixture + L1 openvpn fake pushing new `ifconfig` on reconnect).
 - V42: IKE fragmentation is a Profile choice charon gets verbatim (`[ipsec] fragmentation`); FortiClient import keeps the source's choice (`EnableIkeFragmentation = 0` → `no`); IKEv1 Quick Mode with PFS `modp8192` reaches a FortiGate that refuses IKEv1 fragments. test: `ike_fragmentation_setting` (L0 load-conn + importer).
 - V43: `connect`: SIGINT at any point after the CLI sends its `connect` request detaches: exit 130, prints the id + disconnect line, sends no `disconnect`; never killed by the signal (handler installed before the first `select!`, not at first poll). test: `ctrl_c_detaches_without_disconnect`, `ctrl_c_while_answering_after_instant_reply_detaches` (L0).
-- V44: GUI Settings never hide what needs the user: a prompt always opens its window; a failure of this GUI's own Connect click always reaches the user (status window, else a notification) even with progress window + failure notifications off. test: `settings_never_hide_prompts_or_own_failures` (L0, pending T60).
+- V44: GUI Settings never hide what needs the user: a prompt always opens its window; a failure of this GUI's own Connect click always reaches the user (status window, else a notification) even with progress window + failure notifications off. test: `settings_never_hide_prompts_or_own_failures` (L0).
 
 ## §T — tasks
 

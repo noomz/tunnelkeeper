@@ -33,6 +33,25 @@ impl fmt::Debug for Saved {
     }
 }
 
+/// A saved item as listed: its field name and stale mark, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub field: String,
+    pub stale: bool,
+}
+
+/// Listed items in [`FIELDS`] order (unknown names after, by name).
+pub fn listed(items: impl IntoIterator<Item = (String, bool)>) -> Vec<Listed> {
+    let mut v: Vec<Listed> = items
+        .into_iter()
+        .map(|(field, stale)| Listed { field, stale })
+        .collect();
+    let rank = |f: &str| FIELDS.iter().position(|x| *x == f).unwrap_or(FIELDS.len());
+    v.sort_by(|a, b| (rank(&a.field), &a.field).cmp(&(rank(&b.field), &b.field)));
+    v.dedup_by(|a, b| a.field == b.field);
+    v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     /// No keychain to talk to: no session bus, locked and no UI allowed,
@@ -62,4 +81,6 @@ pub trait Store: Send {
     fn mark_stale(&self, profile: &str, field: &str) -> Result<(), StoreError>;
     /// Deletes every item of a Profile; returns how many.
     fn forget(&self, profile: &str) -> Result<usize, StoreError>;
+    /// Saved items of a Profile, without reading a value (I.keychain list).
+    fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError>;
 }

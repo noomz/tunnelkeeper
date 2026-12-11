@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tunnelkeeper Settings</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="settings.css"></head>
+<body>
+<div class="win">
+<nav class="side" id="side">
+<a href="#" data-sec="general" class="on"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg><span>General</span></a>
+<a href="#" data-sec="profiles"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M6 8h8M6 11.5h5"/></svg><span>Profiles</span></a>
+<a href="#" data-sec="cli" class="mac-only" hidden><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="M6 8.5l2.5 2-2.5 2M10.5 12.5h3.5"/></svg><span>Command-line tool</span></a>
+<a href="#" data-sec="about"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6.4v.2"/></svg><span>About</span></a>
+</nav>
+
+<main id="general" class="sec">
+<h2>General</h2>
+<div class="group">
+<label class="row" id="login-row" hidden><span>Start Tunnelkeeper at login</span><input type="checkbox" class="sw" data-key="start_at_login"></label>
+<label class="row"><span>Show the progress window when I connect</span><input type="checkbox" class="sw" data-key="progress_window"></label>
+</div>
+<h3>Notifications</h3>
+<div class="group">
+<label class="row"><span>Connecting</span><input type="checkbox" class="sw" data-key="notify_connecting"></label>
+<label class="row"><span>Connected</span><input type="checkbox" class="sw" data-key="notify_connected"></label>
+<label class="row"><span>Could not connect, dropped, reconnecting</span><input type="checkbox" class="sw" data-key="notify_problems"></label>
+</div>
+<p class="fine">Prompts that need you always show a window, whatever is set here. A connect you started that fails is always shown.</p>
+<p class="callout error" id="general-error"></p>
+</main>
+
+<main id="profiles" class="sec split" hidden>
+<div class="plist">
+<h2>Profiles</h2>
+<p class="fine pad" id="plist-empty" hidden></p>
+<ul id="plist"></ul>
+<div class="pbtn"><button type="button" id="import">Import…</button><input type="file" id="file" accept=".ovpn,.conf,.plist,.xml" hidden></div>
+</div>
+<div class="pdet" id="pdet">
+<div id="detail" hidden>
+<div class="phead"><div><h2 id="pname"></h2><p class="sub" id="pstate"></p></div><button type="button" id="paction" hidden></button></div>
+<div class="callout error" id="pproblems" hidden><p id="pproblems-title">This file is not a valid Profile:</p><ul id="pproblems-list"></ul></div>
+<div id="pgroups"></div>
+<h3>Saved in keychain</h3>
+<div class="group"><div class="row"><span id="psaved"></span><button type="button" id="pforget">Forget…</button></div></div>
+<div class="callout error" id="pdelete-error"></div>
+<div class="confirm" id="pconfirm" hidden><p id="pconfirm-text"></p><div class="btnrow"><button type="button" id="pconfirm-no">Cancel</button><button type="button" class="danger" id="pconfirm-yes">Delete</button></div></div>
+<div class="pfoot"><span class="fine">Edit with <code id="pedit"></code></span><button type="button" class="linkdanger" id="pdelete">Delete Profile…</button></div>
+</div>
+<div id="imported" hidden>
+<h2 id="imp-title"></h2>
+<ul class="names" id="imp-added"></ul>
+<div class="notes2b" id="imp-notes-box" hidden><b>Notes</b><ul id="imp-notes"></ul></div>
+<div class="confirm" id="imp-ask" hidden><p id="imp-ask-text"></p><p class="fine">They go into your keychain only once the Gateway accepts them.</p><div class="btnrow"><button type="button" id="imp-no">Not now</button><button type="button" class="primary" id="imp-yes">Connect</button></div></div>
+<div class="btnrow" id="imp-done-row"><button type="button" class="primary" id="imp-done">Done</button></div>
+</div>
+<p class="fine pad" id="nodetail" hidden></p>
+</div>
+</main>
+
+<main id="cli" class="sec" hidden>
+<h2>Command-line tool</h2>
+<div class="group"><div class="row"><span id="cli-state"></span><button type="button" id="cli-install">Install…</button></div></div>
+<p class="fine">Lets you run <code>tunnelkeeper</code> in Terminal, for example <code>tunnelkeeper status</code> or <code>tunnelkeeper connect office</code>. Installing asks for an administrator password when <code>/usr/local/bin</code> is not yours.</p>
+</main>
+
+<main id="about" class="sec" hidden>
+<div class="head"><img src="app-icon.png" alt=""><div><h1>Tunnelkeeper</h1><p class="sub" id="ver"></p></div></div>
+<p>Open-source VPN agent for OpenVPN, GlobalProtect, FortiGate IPsec and Forti SSL-VPN.</p>
+<hr class="rule">
+<p class="fine">Tunnelkeeper is an independent project. It is not affiliated with, endorsed by, or sponsored by Fortinet, Palo Alto Networks, or OpenVPN Inc. Product names are trademarks of their owners.</p>
+<p class="fine">Licensed under MIT or Apache-2.0. The bundled Engines keep their own licences.</p>
+<div id="nosite" hidden><p class="fine">No browser opener found. Open this address yourself:</p><p class="url" id="url"></p></div>
+<div class="btnrow"><button type="button" id="site">Website</button></div>
+</main>
+</div>
+<script src="common.js"></script>
+<script src="settings.js"></script>
+</body>
+</html>

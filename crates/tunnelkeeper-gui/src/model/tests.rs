@@ -59,7 +59,6 @@ fn menu_rows_per_state() {
         menu(
             &Link::Up,
             Some(&mirror(t.into_iter().collect(), vec![])),
-            Some(true),
             &Extras::default(),
             answered,
         )
@@ -92,11 +91,6 @@ fn menu_rows_per_state() {
     assert_eq!(row(&rows, "corp").0, "corp · Signing in…");
     let rows = rows_for(Some(tunnel(1, "corp", S::Disconnecting)), &none());
     assert_eq!(row(&rows, "corp").2, None);
-    assert!(
-        !rows
-            .iter()
-            .any(|r| matches!(r, Row::Sub(l, _) if l.starts_with("corp")))
-    );
 
     let mut failed = tunnel(1, "corp", S::Failed);
     failed.reason = Some(FailReason::AuthFailed);
@@ -110,18 +104,25 @@ fn menu_rows_per_state() {
     let rows = menu(
         &Link::Up,
         Some(&mirror(vec![tunnel(1, "gone", S::Up)], vec![])),
-        None,
         &Extras::default(),
         &none(),
     );
     assert_eq!(row(&rows, "gone").2, Some(&Click::Status("gone".into())));
-    // Forget stays reachable until the Settings window (T60).
-    assert!(rows.iter().any(|r| matches!(r, Row::Sub(l, s)
-        if l == "Forget Saved Credentials" && s.contains(&Row::Item("corp".into(), Click::Forget("corp".into()))))));
+    // T60: Forget, Start at login and Install CLI live in Settings now.
+    let words: Vec<String> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Item(s, _) | Row::Text(s) | Row::Profile(s, ..) => Some(s.clone()),
+            Row::Separator => None,
+        })
+        .collect();
+    for gone in ["Forget", "Start at login", "Install"] {
+        assert!(!words.iter().any(|w| w.contains(gone)), "{gone}: {words:?}");
+    }
 }
 
 /// T50 (§C.lic): the way to the non-affiliation note is in the menu whatever the Daemon's state,
-/// just above Quit.
+/// just above Quit; T60: Settings above it, also with no Daemon.
 #[test]
 fn menu_has_about_in_every_state() {
     let live = mirror(vec![], vec![]);
@@ -132,11 +133,12 @@ fn menu_has_about_in_every_state() {
         (Link::NoDaemon, None),
     ];
     for (link, m) in states {
-        let rows = menu(&link, m, None, &Extras::default(), &none());
+        let rows = menu(&link, m, &Extras::default(), &none());
         let n = rows.len();
         assert_eq!(
-            rows[n - 2..],
+            rows[n - 3..],
             [
+                Row::Item("Settings…".into(), Click::Settings),
                 Row::Item("About Tunnelkeeper".into(), Click::About),
                 Row::Item("Quit Tunnelkeeper".into(), Click::Quit),
             ],
@@ -154,7 +156,6 @@ fn menu_shows_prompts_and_warnings() {
     let rows = menu(
         &Link::Up,
         Some(&mirror(vec![t], vec![p])),
-        None,
         &Extras::default(),
         &none(),
     );
@@ -178,7 +179,6 @@ fn unreachable_daemon_menu() {
     let rows = menu(
         &Link::Down(hint),
         Some(&mirror(vec![], vec![])),
-        None,
         &Extras::default(),
         &none(),
     );
@@ -187,8 +187,7 @@ fn unreachable_daemon_menu() {
         rows[2],
         Row::Text("sudo usermod -aG tunnelkeeper al".into())
     );
-    assert!(!rows.iter().any(|r| matches!(r, Row::Sub(..))));
-    assert!(has(&rows, &Click::Quit));
+    assert!(has(&rows, &Click::Settings) && has(&rows, &Click::Quit));
 }
 
 fn facts(service: Service) -> Facts {
@@ -208,9 +207,8 @@ fn health_by_socket() {
     for service in [Service::Absent, Service::RequiresApproval, Service::Unknown] {
         let extras = Extras {
             setup: Some(guide(&facts(service))),
-            install_cli: true,
         };
-        let rows = menu(&Link::Up, Some(&m), None, &extras, &none());
+        let rows = menu(&Link::Up, Some(&m), &extras, &none());
         assert!(
             !rows.contains(&Row::Text("Daemon not running".into())),
             "{service:?}"
@@ -223,9 +221,8 @@ fn health_by_socket() {
     }
     let extras = Extras {
         setup: Some(guide(&facts(Service::Enabled))),
-        install_cli: false,
     };
-    let rows = menu(&Link::NoDaemon, None, None, &extras, &none());
+    let rows = menu(&Link::NoDaemon, None, &extras, &none());
     assert_eq!(rows[0], Row::Text("Daemon not running".into()));
     assert!(has(&rows, &Click::Register), "Enabled + no socket → repair");
 }
@@ -273,32 +270,14 @@ fn setup_guide_steps() {
 
 #[test]
 fn setup_rows_per_step() {
-    let rows = |s: Setup| {
-        menu(
-            &Link::NoDaemon,
-            None,
-            None,
-            &Extras {
-                setup: Some(s),
-                install_cli: true,
-            },
-            &none(),
-        )
-    };
+    let rows = |s: Setup| menu(&Link::NoDaemon, None, &Extras { setup: Some(s) }, &none());
     assert!(has(&rows(Setup::Move), &Click::MoveToApplications));
     assert!(has(&rows(Setup::Approve), &Click::OpenLoginItems));
     assert!(has(&rows(Setup::Register), &Click::Register));
     assert!(has(&rows(Setup::Failed("x".into())), &Click::Register));
-    assert!(has(&rows(Setup::Move), &Click::InstallCli));
-    // Linux: no guide, no CLI item.
-    let linux = menu(
-        &Link::Down(None),
-        None,
-        Some(true),
-        &Extras::default(),
-        &none(),
-    );
-    assert!(!has(&linux, &Click::InstallCli) && !has(&linux, &Click::Register));
+    // Linux: no guide.
+    let linux = menu(&Link::Down(None), None, &Extras::default(), &none());
+    assert!(!has(&linux, &Click::Register));
 }
 
 #[test]
@@ -309,14 +288,12 @@ fn click_ids_round_trip() {
         Click::Status("a b".into()),
         Click::DisconnectAll,
         Click::Prompt("p1.2".into()),
-        Click::Forget("x".into()),
-        Click::StartAtLogin,
+        Click::Settings,
         Click::About,
         Click::Quit,
         Click::MoveToApplications,
         Click::Register,
         Click::OpenLoginItems,
-        Click::InstallCli,
     ] {
         assert_eq!(Click::parse(&c.id()), Some(c));
     }
