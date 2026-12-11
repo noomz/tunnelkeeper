@@ -4,9 +4,7 @@ use std::sync::Mutex;
 
 use std::collections::BTreeSet;
 use tauri::image::Image;
-use tauri::menu::{
-    CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu,
-};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Wry, include_image};
 use tokio::sync::mpsc;
@@ -16,7 +14,7 @@ use tunnelkeeper_api::wire::{PromptId, TunnelId};
 use crate::agent::{Cmd, Ui};
 #[cfg(target_os = "macos")]
 use crate::lifecycle;
-use crate::model::{self, Click, Dot, Icon, Link, Note, NoteAction, NoteKind, Row};
+use crate::model::{self, Click, Icon, Link, Note, NoteAction, NoteKind, Row};
 use crate::{autostart, windows};
 
 const TRAY: &str = "main";
@@ -37,17 +35,6 @@ fn image(icon: Icon) -> Image<'static> {
             Icon::Up => include_image!("icons/tray/up.png"),
             Icon::NeedsInput => include_image!("icons/tray/needs_input.png"),
         }
-    }
-}
-
-/// Menu row state dots (T55): coloured on both OS, 36 px for the 18 pt menu image height.
-fn dot_image(d: Dot) -> Image<'static> {
-    match d {
-        Dot::Off => include_image!("icons/menu/off.png"),
-        Dot::Busy => include_image!("icons/menu/busy.png"),
-        Dot::Up => include_image!("icons/menu/up.png"),
-        Dot::Failed => include_image!("icons/menu/failed.png"),
-        Dot::Input => include_image!("icons/menu/input.png"),
     }
 }
 
@@ -222,16 +209,8 @@ fn item(app: &AppHandle, row: &Row) -> tauri::Result<Box<dyn IsMenuItem<Wry>>> {
     Ok(match row {
         Row::Text(s) => Box::new(MenuItem::new(app, text(s), false, None::<&str>)?),
         Row::Item(s, c) => Box::new(MenuItem::with_id(app, c.id(), text(s), true, None::<&str>)?),
-        // macOS: a coloured dot image. Linux: AppIndicator's dbusmenu exports no picture for
-        // these items (muda draws them in a plain GTK item), so the state leads the label.
-        Row::Profile(s, d, c) if cfg!(target_os = "macos") => Box::new(IconMenuItem::with_id(
-            app,
-            c.as_ref().map_or_else(|| "none".into(), Click::id),
-            text(s),
-            c.is_some(),
-            Some(dot_image(*d)),
-            None::<&str>,
-        )?),
+        // The state leads the label as a symbol: item images show on neither OS (macOS 27 status
+        // menu draws none; Linux AppIndicator's dbusmenu exports none for muda's icon items).
         Row::Profile(s, d, c) => Box::new(MenuItem::with_id(
             app,
             c.as_ref().map_or_else(|| "none".into(), Click::id),
