@@ -51,6 +51,8 @@ pub struct Watch {
     pub last: Stage,
     /// The Daemon refused the `connect` itself (admission, busy, …): cleaned error text.
     pub refused: Option<String>,
+    /// The Tunnel was up: only then are routes and DNS held while it reconnects.
+    pub was_up: bool,
 }
 
 impl Watch {
@@ -61,6 +63,7 @@ impl Watch {
             answered: false,
             last: Stage::Reach,
             refused: None,
+            was_up: false,
         }
     }
 
@@ -70,6 +73,7 @@ impl Watch {
         if !matches!(s, Stage::FailAuth | Stage::FailRoute) {
             self.last = s;
         }
+        self.was_up |= s == Stage::Up;
     }
 }
 
@@ -151,7 +155,8 @@ const LABELS: [&str; 3] = ["Reach the Gateway", "Sign in", "Set up routes and DN
 const HINT: &str =
     "You can close this window. The menu shows progress, and a notification says when it is up.";
 /// How long "Connected" stays before a window this GUI opened at Connect closes.
-pub const CLOSE_AFTER_MS: u64 = 2000;
+/// Long enough to see the mole reach the surface (its walk takes ~1.8 s).
+pub const CLOSE_AFTER_MS: u64 = 3000;
 
 fn button(action: Action, label: &'static str, primary: bool) -> Button {
     Button {
@@ -285,7 +290,7 @@ pub fn view(
             failed_buttons,
             None,
         ),
-        Stage::Reconnect => (
+        Stage::Reconnect if w.was_up => (
             "Connection lost · reconnecting".into(),
             "warn",
             "Routes and DNS stay in place while it reconnects.".into(),
@@ -296,7 +301,20 @@ pub fn view(
             ],
             None,
         ),
+        Stage::Reconnect => (
+            "Gateway not reached · trying again".into(),
+            "warn",
+            "Nothing is changed on this computer until the Tunnel is up.".into(),
+            false,
+            vec![
+                button(Action::Disconnect, "Disconnect", false),
+                button(Action::Hide, "Hide", true),
+            ],
+            None,
+        ),
     };
+    // A finished attempt does not keep counting.
+    let elapsed_s = if failed { None } else { elapsed_s };
     Some(View {
         profile: w.profile.clone(),
         stage,
@@ -435,6 +453,27 @@ mod tests {
         let v = view(&w, None, None, None).unwrap();
         assert_eq!(states(&v), [Fail, Todo, Todo]);
         assert_eq!(v.note, "full_tunnel_active");
+    }
+
+    /// A Tunnel that never came up has applied nothing: its retry says so (Linux run 2026-12-11).
+    #[test]
+    fn retry_before_up_promises_nothing() {
+        let mut w = Watch::new("corp", true);
+        let t = tunnel(1, "corp", S::Reconnecting);
+        w.saw(&t);
+        let v = view(&w, Some(&t), None, Some(5)).unwrap();
+        assert!(!v.note.contains("Routes"), "{}", v.note);
+        w.saw(&tunnel(1, "corp", S::Up));
+        w.saw(&t);
+        let v = view(&w, Some(&t), None, Some(5)).unwrap();
+        assert!(v.note.contains("Routes and DNS stay"), "{}", v.note);
+    }
+
+    #[test]
+    fn failed_clock_stops() {
+        let w = Watch::new("corp", true);
+        let v = view(&w, Some(&tunnel(1, "corp", S::Failed)), None, Some(40)).unwrap();
+        assert_eq!(v.elapsed_s, None);
     }
 
     #[test]
