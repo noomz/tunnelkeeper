@@ -223,6 +223,54 @@ async fn run(mut cmd: Proc) -> Out {
     finish(cmd.spawn().expect("spawn")).await
 }
 
+/// V24, T59: Ctrl-C is handled from the moment `connect` prints
+/// "connecting to", whatever order the first `select!` polled in. The
+/// reply is queued before the request (a fast Daemon), so the request ends on
+/// its first poll; then a saved answer keeps the CLI waiting on the Daemon,
+/// and SIGINT lands there. Repeated: `select!` branch order is random.
+#[tokio::test]
+async fn ctrl_c_while_answering_after_instant_reply_detaches() {
+    for round in 0..16 {
+        let fake = Fake::new();
+        let kc = Kc::new(&[
+            ("office/username", "alice", false),
+            ("office/password", "pw", false),
+        ]);
+        let mut child = kc.cli(&fake, &["connect", "office"]).spawn().unwrap();
+        drop(child.stdin.take());
+        let mut peer = fake.accept(snapshot(7, vec![], vec![])).await;
+        // Request ids start at 1: event + reply wait before the request.
+        peer.event(1, Event::Prompt(password_prompt(1, 7))).await;
+        peer.reply(connect_reply(1)).await;
+        let req = peer.request().await;
+        assert_eq!(req.id, 1);
+        let answer = peer.request().await;
+        assert!(
+            matches!(answer.command, Command::Answer { .. }),
+            "{answer:?}"
+        );
+        // The CLI now waits for this reply.
+        let pid = nix::unistd::Pid::from_raw(child.id().unwrap() as i32);
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A killed CLI has closed the socket: the write may fail.
+        let _ = write_msg(
+            &mut peer.w,
+            &DaemonMsg::Reply(Reply::ok(answer.id)),
+            DAEMON_FRAME_MAX,
+        )
+        .await;
+        let out = finish(child).await;
+        assert_eq!(out.code, Some(130), "round {round}: {}", out.stdout);
+        assert!(
+            out.stdout.contains("t1.1 detached"),
+            "round {round}: {}",
+            out.stdout
+        );
+        assert_eq!(peer.recv().await, None, "round {round}: no disconnect");
+    }
+}
+
 /// V24 (Client end): Ctrl-C closes the socket, sends no `disconnect`, and
 /// prints the id with the line that would stop the Tunnel.
 #[tokio::test]
