@@ -28,7 +28,7 @@ pub fn store() -> Option<Box<dyn Store>> {
 
 #[cfg(debug_assertions)]
 mod file_store {
-    use crate::{Saved, Store, StoreError};
+    use crate::{Listed, Saved, Store, StoreError, listed};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -99,6 +99,14 @@ mod file_store {
             items.retain(|k, _| !k.starts_with(&prefix));
             self.save(&items)?;
             Ok(before - items.len())
+        }
+
+        fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError> {
+            let prefix = format!("{profile}/");
+            Ok(listed(self.load()?.iter().filter_map(|(k, v)| {
+                let f = k.strip_prefix(&prefix)?;
+                Some((f.to_owned(), v["stale"].as_bool().unwrap_or(false)))
+            })))
         }
     }
 }

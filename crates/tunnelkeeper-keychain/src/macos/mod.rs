@@ -23,7 +23,7 @@ use objc2_security::{
 };
 use zeroize::Zeroizing;
 
-use crate::{Saved, Store, StoreError, service};
+use crate::{Listed, Saved, Store, StoreError, listed, service};
 
 /// Marks an item the Gateway rejected (I.keychain).
 const STALE: &str = "stale";
@@ -261,36 +261,52 @@ impl Store for Keychain {
     }
 
     fn forget(&self, profile: &str) -> Result<usize, StoreError> {
-        let yes = CFBoolean::new(true);
-        // SAFETY: Security framework constants.
-        let (ra, lim, all, k_acct) = unsafe {
-            (
-                kSecReturnAttributes,
-                kSecMatchLimit,
-                kSecMatchLimitAll,
-                kSecAttrAccount,
-            )
-        };
-        let q = query(profile, None, &[(ra, yes), (lim, all)]);
-        let Some(found) = copy_matching(&q)? else {
-            return Ok(0);
-        };
-        let list = found
-            .downcast::<CFArray>()
-            .map_err(|_| StoreError::Other("list: not an array".into()))?;
-        // SAFETY: kSecMatchLimitAll + kSecReturnAttributes returns an array
-        // of attribute dictionaries.
-        let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
         let mut n = 0;
-        for d in list.to_vec() {
-            if let Some(acct) = string_of(&d, k_acct)
-                && delete(profile, &acct)?
-            {
+        for (acct, _) in list(profile)? {
+            if delete(profile, &acct)? {
                 n += 1;
             }
         }
         Ok(n)
     }
+
+    fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError> {
+        Ok(listed(list(profile)?))
+    }
+}
+
+/// (account, stale) of every item of a Profile: attributes only, no
+/// kSecReturnData, so no value is read and no access prompt shows.
+fn list(profile: &str) -> Result<Vec<(String, bool)>, StoreError> {
+    let yes = CFBoolean::new(true);
+    // SAFETY: Security framework constants.
+    let (ra, lim, all, k_acct, k_comment) = unsafe {
+        (
+            kSecReturnAttributes,
+            kSecMatchLimit,
+            kSecMatchLimitAll,
+            kSecAttrAccount,
+            kSecAttrComment,
+        )
+    };
+    let q = query(profile, None, &[(ra, yes), (lim, all)]);
+    let Some(found) = copy_matching(&q)? else {
+        return Ok(Vec::new());
+    };
+    let list = found
+        .downcast::<CFArray>()
+        .map_err(|_| StoreError::Other("list: not an array".into()))?;
+    // SAFETY: kSecMatchLimitAll + kSecReturnAttributes returns an array
+    // of attribute dictionaries.
+    let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
+    Ok(list
+        .to_vec()
+        .iter()
+        .filter_map(|d| {
+            let acct = string_of(d, k_acct)?;
+            Some((acct, string_of(d, k_comment).as_deref() == Some(STALE)))
+        })
+        .collect())
 }
 
 #[cfg(test)]

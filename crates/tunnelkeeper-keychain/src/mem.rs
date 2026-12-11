@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use zeroize::Zeroizing;
 
-use crate::{Saved, Store, StoreError};
+use crate::{Listed, Saved, Store, StoreError, listed};
 
 /// In-memory [`Store`] for tests. Clones share items. `fail` makes every
 /// call return [`StoreError::Unavailable`].
@@ -84,6 +84,17 @@ impl Store for MemStore {
             let before = g.items.len();
             g.items.retain(|(p, _), _| p != profile);
             before - g.items.len()
+        })
+    }
+
+    fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError> {
+        self.with(|g| {
+            listed(
+                g.items
+                    .iter()
+                    .filter(|((p, _), _)| p == profile)
+                    .map(|((_, f), (_, s))| (f.clone(), *s)),
+            )
         })
     }
 }

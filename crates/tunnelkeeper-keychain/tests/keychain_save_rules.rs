@@ -6,7 +6,7 @@
 use tunnelkeeper_api::wire::{
     AnswerValues, FailReason, PromptField, PromptId, PromptInfo, PromptKind, TunnelId,
 };
-use tunnelkeeper_keychain::{MemStore, Store, Vault};
+use tunnelkeeper_keychain::{Listed, MemStore, Store, Vault, listed};
 use zeroize::Zeroizing;
 
 const P: &str = "work";
@@ -385,4 +385,34 @@ fn up_starts_a_new_attempt() {
     v.up();
     silent(&mut v, &creds(2));
     assert!(items(&s).iter().all(|(_, _, st)| !st));
+}
+
+/// I.keychain list (T60): names + stale mark of one Profile, in FIELDS
+/// order; the listed type has no value to leak.
+#[test]
+fn fields_list_names_and_stale_without_values() {
+    let s = MemStore::default();
+    s.put(P, "password", "pw").unwrap();
+    s.put(P, "username", "me").unwrap();
+    s.put("other", "psk", "x").unwrap();
+    s.mark_stale(P, "password").unwrap();
+    let l = |f: &str, stale| Listed {
+        field: f.into(),
+        stale,
+    };
+    assert_eq!(
+        s.fields(P).unwrap(),
+        vec![l("username", false), l("password", true)]
+    );
+    assert!(s.fields("none").unwrap().is_empty());
+    assert_eq!(
+        listed([
+            ("zz".to_string(), false),
+            ("key".into(), false),
+            ("psk".into(), false)
+        ]),
+        vec![l("psk", false), l("key", false), l("zz", false)]
+    );
+    s.set_unavailable(true);
+    assert!(s.fields(P).is_err());
 }

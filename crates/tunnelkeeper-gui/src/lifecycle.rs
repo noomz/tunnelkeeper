@@ -52,6 +52,26 @@ pub fn cli_action(existing: &Existing, target: &Path) -> CliAction {
     }
 }
 
+/// Settings › Command-line tool (T60): the state in words, and whether Install… may run.
+/// `target`: this bundle's CLI; None = not running from /Applications.
+pub fn cli_words(e: &Existing, target: Option<&Path>) -> (String, bool) {
+    let Some(target) = target else {
+        return ("Move Tunnelkeeper to Applications first.".into(), false);
+    };
+    match (cli_action(e, target), e) {
+        (CliAction::AlreadyInstalled, _) => (format!("Installed at {CLI_LINK}."), false),
+        (CliAction::Refuse, _) => (
+            format!("{CLI_LINK} is another program; remove it first."),
+            false,
+        ),
+        (CliAction::Install, Existing::Link(_)) => (
+            format!("{CLI_LINK} points to another copy; Install… replaces the link."),
+            true,
+        ),
+        (CliAction::Install, _) => ("Not installed.".into(), true),
+    }
+}
+
 pub fn existing(link: &Path) -> Existing {
     match std::fs::symlink_metadata(link) {
         Err(_) => Existing::Nothing,
@@ -381,6 +401,12 @@ mod mac {
         }
     }
 
+    /// [`cli_words`] for this app.
+    pub fn cli_status(lc: &Lifecycle) -> (String, bool) {
+        let target = lc.bundle().filter(|b| in_applications(b)).map(cli_in);
+        cli_words(&existing(Path::new(CLI_LINK)), target.as_deref())
+    }
+
     pub fn state(app: &AppHandle) -> tauri::State<'_, Lifecycle> {
         app.state::<Lifecycle>()
     }
@@ -430,6 +456,22 @@ mod tests {
             CliAction::Install
         );
         assert_eq!(cli_action(&Existing::Other, t), CliAction::Refuse);
+    }
+
+    #[test]
+    fn cli_words_per_state() {
+        let t = Path::new("/Applications/Tunnelkeeper.app/Contents/MacOS/tunnelkeeper");
+        assert!(!cli_words(&Existing::Nothing, None).1);
+        assert_eq!(
+            cli_words(&Existing::Link(t.into()), Some(t)),
+            (format!("Installed at {CLI_LINK}."), false)
+        );
+        assert!(cli_words(&Existing::Link("/old".into()), Some(t)).1);
+        assert!(!cli_words(&Existing::Other, Some(t)).1);
+        assert_eq!(
+            cli_words(&Existing::Nothing, Some(t)),
+            ("Not installed.".into(), true)
+        );
     }
 
     #[test]

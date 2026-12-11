@@ -1,0 +1,300 @@
+"use strict";
+// Settings window (T60): draws what the app commands return; text only, never markup.
+const { invoke } = window.__TAURI__.core;
+const $ = (id) => document.getElementById(id);
+const IMPORT_MAX = 1024 * 1024;
+
+let general = null;
+let rows = null;
+let selected = null;
+let detail = null;
+let section = "general";
+let drawn = false;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+// ---- sections ----
+
+function show(sec) {
+  section = sec;
+  for (const a of $("side").querySelectorAll("a")) a.classList.toggle("on", a.dataset.sec === sec);
+  for (const m of document.querySelectorAll("main.sec")) m.hidden = m.id !== sec;
+  if (sec === "profiles") pollProfiles();
+  if (sec === "cli" || sec === "general") loadGeneral();
+}
+
+for (const a of $("side").querySelectorAll("a")) {
+  a.addEventListener("click", (e) => { e.preventDefault(); show(a.dataset.sec); });
+}
+
+// ---- General, Command-line tool, About ----
+
+async function loadGeneral() {
+  general = await invoke("settings_view").catch(() => null);
+  if (!general) return;
+  $("ver").textContent = "Version " + general.version;
+  const mac = general.os === "macos";
+  for (const e of document.querySelectorAll(".mac-only")) e.hidden = !mac;
+  $("login-row").hidden = general.start_at_login == null;
+  for (const box of document.querySelectorAll("input.sw")) {
+    const k = box.dataset.key;
+    box.checked = k === "start_at_login" ? !!general.start_at_login : !!general.prefs[k];
+  }
+  if (general.cli) {
+    $("cli-state").textContent = general.cli[0];
+    $("cli-install").disabled = !general.cli[1];
+  }
+}
+
+for (const box of document.querySelectorAll("input.sw")) {
+  box.addEventListener("change", async () => {
+    $("general-error").textContent = "";
+    try {
+      await invoke("settings_set", { key: box.dataset.key, on: box.checked });
+    } catch (e) {
+      $("general-error").textContent = "Not saved: " + e;
+    }
+    loadGeneral();
+  });
+}
+
+$("cli-install").addEventListener("click", async () => {
+  $("cli-install").disabled = true;
+  await invoke("cli_install").catch(() => {});
+  // The install runs on; its result comes as a notification. Re-read the state a few times.
+  for (const ms of [1500, 4000, 10000]) setTimeout(loadGeneral, ms);
+});
+
+$("site").addEventListener("click", () => {
+  invoke("about_site").catch((url) => {
+    $("url").textContent = url;
+    $("nosite").hidden = false;
+  });
+});
+
+// ---- Profiles ----
+
+function row(r) {
+  const li = el("li", r.name === selected ? "on" : "");
+  const dot = el("i", "sd " + r.dot);
+  const text = el("div");
+  text.append(el("b", "", r.name), el("small", "", r.state || r.protocol || ""));
+  li.append(dot, text);
+  li.addEventListener("click", () => select(r.name));
+  return li;
+}
+
+function drawList() {
+  if (rows === null) {
+    $("plist").replaceChildren();
+    $("plist-empty").hidden = false;
+    $("plist-empty").textContent = "The Daemon is not reachable, so Profiles cannot be shown.";
+    $("import").disabled = true;
+    $("detail").hidden = true;
+    return;
+  }
+  $("import").disabled = false;
+  $("plist-empty").hidden = rows.length > 0;
+  $("plist-empty").textContent = "No Profiles yet. Import a file from your VPN provider (.ovpn, FortiClient export).";
+  $("plist").replaceChildren(...rows.map(row));
+  if (!$("imported").hidden) return;
+  if (selected === null || !rows.some((r) => r.name === selected)) {
+    if (selected !== null) detail = null;
+    selected = rows.length ? rows[0].name : null;
+    if (selected) loadDetail();
+  }
+  drawHead();
+}
+
+function current() {
+  return rows && rows.find((r) => r.name === selected);
+}
+
+function drawHead() {
+  const r = current();
+  $("detail").hidden = !r;
+  $("nodetail").hidden = !!r || !rows || rows.length === 0;
+  if (!r) return;
+  $("pname").textContent = r.name;
+  $("pstate").textContent = r.state || (r.valid ? "Not connected" : "");
+  $("pstate").className = "sub" + (r.dot === "up" ? " ok" : r.dot === "failed" ? " bad" : "");
+  $("paction").hidden = !r.action;
+  if (r.action) $("paction").textContent = r.action === "connect" ? "Connect" : "Disconnect";
+  $("pedit").textContent = "tunnelkeeper profile edit " + r.name;
+}
+
+function select(name) {
+  if (name === selected) return;
+  selected = name;
+  detail = null;
+  hideConfirm();
+  drawList();
+  loadDetail();
+}
+
+async function loadDetail() {
+  const name = selected;
+  if (!name) return;
+  let v;
+  try {
+    v = await invoke("profile_view", { name });
+  } catch (e) {
+    if (name !== selected) return;
+    detail = null;
+    $("pgroups").replaceChildren(el("p", "callout error", String(e)));
+    return;
+  }
+  if (name !== selected) return;
+  detail = v;
+  drawDetail();
+}
+
+function group(g) {
+  const box = el("div");
+  box.append(el("h3", "", g.title));
+  const kv = el("div", "group kv2");
+  for (const line of g.rows) {
+    const d = el("div");
+    d.append(el("span", "", line.label), el("b", "", line.value));
+    kv.append(d);
+  }
+  box.append(kv);
+  return box;
+}
+
+function drawDetail() {
+  if (!detail) return;
+  $("pproblems").hidden = detail.problems.length === 0;
+  $("pproblems-list").replaceChildren(...detail.problems.map((p) => el("li", "", p)));
+  $("pgroups").replaceChildren(...detail.groups.map(group));
+  const s = detail.saved;
+  if ("Err" in s) {
+    $("psaved").replaceChildren(el("span", "stale", "Keychain not readable: " + s.Err));
+    $("pforget").disabled = true;
+  } else if (s.Ok.length === 0) {
+    $("psaved").textContent = "Nothing saved";
+    $("pforget").disabled = true;
+  } else {
+    const parts = s.Ok.map((f, i) => {
+      const t = (i ? ", " : "") + f.name;
+      return f.stale ? el("span", "stale", t + " (rejected last time)") : document.createTextNode(t);
+    });
+    $("psaved").replaceChildren(...parts);
+    $("pforget").disabled = false;
+  }
+}
+
+$("paction").addEventListener("click", () => {
+  const r = current();
+  if (r && r.action) invoke("profile_action", { name: r.name, action: r.action }).catch(() => {});
+});
+$("pforget").addEventListener("click", () => {
+  if (selected) invoke("profile_forget", { name: selected }).catch(() => {});
+});
+
+function hideConfirm() {
+  $("pconfirm").hidden = true;
+  $("pdelete").disabled = false;
+  $("pdelete-error").textContent = "";
+}
+
+$("pdelete").addEventListener("click", () => {
+  if (!selected || !detail) return;
+  $("pconfirm-text").textContent = "Delete " + selected + "? Its Profile file is removed, and what is saved for it is removed from your keychain. This cannot be undone.";
+  $("pconfirm").hidden = false;
+  $("pdelete").disabled = true;
+  $("pconfirm-yes").focus();
+});
+$("pconfirm-no").addEventListener("click", hideConfirm);
+$("pconfirm-yes").addEventListener("click", async () => {
+  const name = selected;
+  $("pconfirm-yes").disabled = true;
+  try {
+    await invoke("profile_delete", { name, rev: detail.rev });
+    hideConfirm();
+    selected = null;
+    detail = null;
+  } catch (e) {
+    $("pconfirm").hidden = true;
+    $("pdelete").disabled = false;
+    $("pdelete-error").textContent = "Not deleted: " + e;
+  }
+  $("pconfirm-yes").disabled = false;
+  pollProfiles();
+});
+
+// Import…: the page reads the file the user picked; the app parses it as the CLI does.
+$("import").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async () => {
+  const f = $("file").files[0];
+  $("file").value = "";
+  if (!f) return;
+  let v;
+  if (f.size > IMPORT_MAX) {
+    v = { added: [], notes: ["This file is too large to be a VPN profile."], ask_connect: null };
+  } else {
+    const bytes = Array.from(new Uint8Array(await f.arrayBuffer()));
+    v = await invoke("profile_import", { fileName: f.name, bytes }).catch((e) => ({ added: [], notes: [String(e)], ask_connect: null }));
+  }
+  showImported(f.name, v);
+});
+
+function showImported(file, v) {
+  $("detail").hidden = true;
+  $("nodetail").hidden = true;
+  $("imported").hidden = false;
+  $("imp-title").textContent = v.added.length
+    ? (v.added.length === 1 ? "Imported 1 Profile" : "Imported " + v.added.length + " Profiles")
+    : "Nothing imported from " + file;
+  $("imp-added").replaceChildren(...v.added.map((n) => el("li", "", n)));
+  $("imp-notes-box").hidden = v.notes.length === 0;
+  $("imp-notes").replaceChildren(...v.notes.map((n) => el("li", "", n)));
+  $("imp-ask").hidden = !v.ask_connect;
+  $("imp-done-row").hidden = !!v.ask_connect;
+  if (v.ask_connect) {
+    $("imp-ask-text").textContent = "The file also holds credentials for " + v.ask_connect + ". Connect now to save them?";
+    $("imp-yes").dataset.name = v.ask_connect;
+    $("imp-yes").focus();
+  }
+  if (v.added.length) selected = v.added[0];
+  pollProfiles();
+}
+
+function closeImported(connect) {
+  if (!$("imp-ask").hidden) invoke("import_connect", { connect }).catch(() => {});
+  $("imported").hidden = true;
+  detail = null;
+  drawList();
+  loadDetail();
+}
+$("imp-yes").addEventListener("click", () => closeImported(true));
+$("imp-no").addEventListener("click", () => closeImported(false));
+$("imp-done").addEventListener("click", () => closeImported(false));
+
+async function pollProfiles() {
+  const before = JSON.stringify(rows);
+  rows = await invoke("settings_profiles").catch(() => null);
+  if (!drawn || JSON.stringify(rows) !== before) {
+    drawn = true;
+    drawList();
+  }
+}
+
+// Saved credentials change in the Forget window, Profiles in the CLI: re-read on focus.
+window.addEventListener("focus", () => {
+  if (section === "profiles") loadDetail();
+  loadGeneral();
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "w") invoke("close_window");
+  if (e.key === "Escape" && $("pconfirm").hidden && $("imported").hidden) invoke("close_window");
+});
+setInterval(() => { if (section === "profiles") pollProfiles(); }, 1000);
+setInterval(() => { if (section === "profiles" && $("imported").hidden) loadDetail(); }, 5000);
+loadGeneral();
+pollProfiles();

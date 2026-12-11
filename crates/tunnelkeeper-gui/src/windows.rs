@@ -11,6 +11,7 @@ use tunnelkeeper_api::wire::PromptId;
 
 use crate::agent::Cmd;
 use crate::form::{Submitted, View};
+use crate::settings::{self, Group, ListRow, Offers, Prefs, SavedField};
 use crate::status;
 use crate::{saml, saml_window};
 
@@ -23,16 +24,29 @@ pub struct Windows {
     results: Mutex<BTreeMap<String, (String, String)>>,
     /// Status windows (T55): label → Profile.
     statuses: Mutex<BTreeMap<String, String>>,
+    /// Settings (T60): the switches, and where they are kept (None: nowhere, defaults stay).
+    prefs: Mutex<Prefs>,
+    data_dir: Option<std::path::PathBuf>,
+    /// The one imported Profile whose file held credentials, until the user answers
+    /// "Connect now to save them?".
+    imported: Mutex<Option<(String, Offers)>>,
 }
 
 impl Windows {
-    pub fn new(tx: mpsc::UnboundedSender<Cmd>) -> Self {
+    pub fn new(
+        tx: mpsc::UnboundedSender<Cmd>,
+        data_dir: Option<std::path::PathBuf>,
+        prefs: Prefs,
+    ) -> Self {
         Self {
             tx,
             prompts: Mutex::default(),
             forgets: Mutex::default(),
             results: Mutex::default(),
             statuses: Mutex::default(),
+            prefs: Mutex::new(prefs),
+            data_dir,
+            imported: Mutex::default(),
         }
     }
 }
@@ -61,23 +75,38 @@ const MAX_HEIGHT: f64 = 720.0;
 /// Height a window opens at, hidden, before its page has sized it.
 const MIN_HEIGHT: f64 = 120.0;
 
+/// Settings (T60): one size for every section, so Linux never has to shrink it (B43); sections
+/// scroll inside.
+const SETTINGS_SIZE: (f64, f64) = (760.0, 540.0);
+
 fn open(app: &AppHandle, label: String, page: &'static str) {
+    open_as(app, label, page, None);
+}
+
+/// `fixed`: a window of that size, shown at once, not kept on top (Settings); None: sized by
+/// its page (`fit_window`), on top.
+fn open_as(app: &AppHandle, label: String, page: &'static str, fixed: Option<(f64, f64)>) {
     let app2 = app.clone();
     let r = app.run_on_main_thread(move || {
+        let (w, h) = fixed.unwrap_or((width(page), MIN_HEIGHT));
         let b = WebviewWindowBuilder::new(&app2, &label, WebviewUrl::App(page.into()))
-            .title("Tunnelkeeper")
+            .title(if fixed.is_some() {
+                "Tunnelkeeper Settings"
+            } else {
+                "Tunnelkeeper"
+            })
             // Small on purpose: the first fit only grows it (GTK cannot shrink a fixed window).
-            .inner_size(width(page), MIN_HEIGHT)
+            .inner_size(w, h)
             .resizable(false)
             .minimizable(false)
             .maximizable(false)
             // macOS: shown by `fit_window` once the page knows its height, so it never jumps.
             // Linux: shown at once; a hidden WebKitGTK view lays out at a narrower width and
             // measures too tall, and GTK cannot shrink the window again (T47, Ubuntu 24.04 run).
-            .visible(cfg!(target_os = "linux"))
+            .visible(fixed.is_some() || cfg!(target_os = "linux"))
             .center()
             .focused(true)
-            .always_on_top(true)
+            .always_on_top(fixed.is_none())
             // Local pages only, whatever happens inside one.
             .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"));
         #[cfg(target_os = "macos")]
@@ -93,6 +122,7 @@ fn open(app: &AppHandle, label: String, page: &'static str) {
         #[cfg(target_os = "linux")]
         let b = b.data_directory(local_data_dir(&app2));
         match b.build() {
+            Ok(w) if fixed.is_some() => reveal(&w),
             Ok(w) => show_anyway(w),
             Err(e) => eprintln!("window {label}: {e}"),
         }
@@ -306,6 +336,226 @@ pub fn open_about(app: &AppHandle) {
     }
 }
 
+/// Settings (T60): one window; a second click brings it forward.
+pub fn open_settings(app: &AppHandle) {
+    let open_now = app
+        .webview_windows()
+        .into_iter()
+        .find(|(l, _)| l.starts_with("settings-"));
+    match open_now {
+        Some((_, w)) => reveal(&w),
+        None => open_as(app, label("settings"), "settings.html", Some(SETTINGS_SIZE)),
+    }
+}
+
+/// What the General, Command-line tool and About sections show.
+#[derive(serde::Serialize)]
+pub struct SettingsView {
+    version: String,
+    os: &'static str,
+    prefs: Prefs,
+    /// None: the OS cannot say; the switch is left out.
+    start_at_login: Option<bool>,
+    /// macOS: the state in words, and whether Install… may run.
+    cli: Option<(String, bool)>,
+}
+
+#[tauri::command]
+pub async fn settings_view(app: AppHandle, st: State<'_, Windows>) -> Result<SettingsView, ()> {
+    let login = tauri::async_runtime::spawn_blocking(crate::autostart::is_on)
+        .await
+        .ok()
+        .flatten();
+    #[cfg(target_os = "macos")]
+    let cli = Some(crate::lifecycle::cli_status(&crate::lifecycle::state(&app)));
+    #[cfg(not(target_os = "macos"))]
+    let cli = None;
+    Ok(SettingsView {
+        version: app.package_info().version.to_string(),
+        os: if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        },
+        prefs: *lock(&st.prefs),
+        start_at_login: login,
+        cli,
+    })
+}
+
+/// A General switch. `start_at_login` is the OS's own; the others are kept in the app data dir.
+#[tauri::command]
+pub async fn settings_set(st: State<'_, Windows>, key: String, on: bool) -> Result<(), String> {
+    if key == "start_at_login" {
+        return tauri::async_runtime::spawn_blocking(move || crate::autostart::set(on))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::model::clean(&e));
+    }
+    let prefs = {
+        let mut p = lock(&st.prefs);
+        if !p.set(&key, on) {
+            return Err("No such setting.".into());
+        }
+        *p
+    };
+    let _ = st.tx.send(Cmd::Prefs(prefs));
+    match &st.data_dir {
+        Some(d) => prefs.save(d),
+        None => Err("Not kept after quitting: no app data folder.".into()),
+    }
+}
+
+/// The Profiles list; None = the Daemon is not reachable.
+#[tauri::command]
+pub async fn settings_profiles(st: State<'_, Windows>) -> Result<Option<Vec<ListRow>>, ()> {
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::Profiles(tx));
+    Ok(rx.await.ok().flatten())
+}
+
+/// One Profile's details, read-only (§C.gui Profile details).
+#[derive(serde::Serialize)]
+pub struct ProfileView {
+    groups: Vec<Group>,
+    /// Why the stored file is not a valid Profile.
+    problems: Vec<String>,
+    /// What Delete… must still find (`base_rev`).
+    rev: String,
+    /// Field names only (I.keychain list); Err: the keychain cannot be read now.
+    saved: Result<Vec<SavedField>, String>,
+}
+
+#[tauri::command]
+pub async fn profile_view(st: State<'_, Windows>, name: String) -> Result<ProfileView, String> {
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::ProfileGet(name.clone(), tx));
+    let (toml, rev) = rx.await.map_err(|_| "Not read.".to_owned())??;
+    let (groups, problems) = match tunnelkeeper_profile::validate(&toml) {
+        Ok(p) => (settings::details(&p), Vec::new()),
+        Err(es) => (
+            Vec::new(),
+            es.iter()
+                .map(|e| crate::model::clean(&e.to_string()))
+                .collect(),
+        ),
+    };
+    let saved =
+        tauri::async_runtime::spawn_blocking(move || match tunnelkeeper_keychain::store() {
+            Some(s) => s
+                .fields(&name)
+                .map(|l| settings::saved(&l))
+                .map_err(|e| crate::model::clean(&e.to_string())),
+            None => Err("Saving credentials is switched off.".into()),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ProfileView {
+        groups,
+        problems,
+        rev,
+        saved,
+    })
+}
+
+/// Connect or Disconnect from the details header.
+#[tauri::command]
+pub fn profile_action(st: State<'_, Windows>, name: String, action: String) {
+    let cmd = match action.as_str() {
+        "connect" => Cmd::Connect(name),
+        "disconnect" => Cmd::DisconnectProfile(name),
+        _ => return,
+    };
+    let _ = st.tx.send(cmd);
+}
+
+/// Forget…: the same confirm window as before (T31).
+#[tauri::command]
+pub fn profile_forget(app: AppHandle, name: String) {
+    open_forget(&app, &name);
+}
+
+/// Delete…, confirmed in the page: the rev the user saw, then saved credentials go too.
+#[tauri::command]
+pub async fn profile_delete(
+    st: State<'_, Windows>,
+    name: String,
+    rev: String,
+) -> Result<(), String> {
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::ProfileDelete(name, rev, tx));
+    rx.await.map_err(|_| "Not done.".to_owned())?
+}
+
+#[derive(serde::Serialize)]
+pub struct ImportView {
+    added: Vec<String>,
+    notes: Vec<String>,
+    /// One Profile whose file held credentials: ask "Connect now to save them?".
+    ask_connect: Option<String>,
+}
+
+/// Import…: the file the user picked, read by the page (no file system access here).
+#[tauri::command]
+pub async fn profile_import(
+    st: State<'_, Windows>,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<ImportView, String> {
+    let prep = settings::prepare(&bytes, &file_name)?;
+    let mut view = ImportView {
+        added: Vec::new(),
+        notes: prep.notes,
+        ask_connect: None,
+    };
+    let mut with_offers = Vec::new();
+    for r in prep.ready {
+        let (tx, rx) = oneshot::channel();
+        let _ = st.tx.send(Cmd::ProfilePut(r.name.clone(), r.toml, tx));
+        match rx.await.unwrap_or_else(|_| Err("Not done.".into())) {
+            Ok(()) => {
+                view.added.push(r.name.clone());
+                if !r.offers.is_empty() {
+                    with_offers.push((r.name, r.offers));
+                }
+            }
+            Err(e) => view.notes.push(format!("{}: not imported: {e}", r.name)),
+        }
+    }
+    if let [(name, _)] = with_offers.as_slice() {
+        view.ask_connect = Some(name.clone());
+        *lock(&st.imported) = with_offers.pop();
+    } else {
+        for (name, _) in &with_offers {
+            view.notes.push(format!(
+                "{name}: the credentials in the file are not saved; Connect asks for them"
+            ));
+        }
+        *lock(&st.imported) = None;
+    }
+    Ok(view)
+}
+
+/// The answer to "Connect now to save them?"; no keeps nothing (values are zeroized on drop).
+#[tauri::command]
+pub fn import_connect(st: State<'_, Windows>, connect: bool) {
+    let Some((name, offers)) = lock(&st.imported).take() else {
+        return;
+    };
+    if connect {
+        let _ = st.tx.send(Cmd::ConnectWith(name, offers));
+    }
+}
+
+/// Command-line tool › Install… (macOS, T33 flow).
+#[tauri::command]
+pub fn cli_install(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::tray::install_cli(&app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
 /// Shows the result of something the user clicked, when no notification can carry it (T33).
 #[cfg(target_os = "macos")]
 pub fn open_result(app: &AppHandle, title: String, text: String) {
@@ -482,7 +732,7 @@ mod tests {
         assert!(super::label("saml").starts_with("saml-"));
     }
 
-    /// Only the prompt, forget, move, result, status and about windows get commands, and only their own; no
+    /// Only the prompt, forget, move, result, status, about and settings windows get commands, and only their own; no
     /// core or plugin permission.
     #[test]
     fn commands_are_granted_to_own_windows_only() {
@@ -518,6 +768,10 @@ mod tests {
             (
                 r#"["about-*"]"#.to_owned(),
                 r#"["allow-about-view","allow-about-site","allow-close-window","allow-fit-window"]"#.to_owned(),
+            ),
+            (
+                r#"["settings-*"]"#.to_owned(),
+                r#"["allow-settings-view","allow-settings-set","allow-settings-profiles","allow-profile-view","allow-profile-action","allow-profile-forget","allow-profile-delete","allow-profile-import","allow-import-connect","allow-cli-install","allow-about-view","allow-about-site","allow-close-window"]"#.to_owned(),
             ),
         ]);
         assert_eq!(got, want);

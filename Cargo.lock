@@ -4958,6 +4958,7 @@ dependencies = [
  "tunnelkeeper-import",
  "tunnelkeeper-keychain",
  "tunnelkeeper-platform",
+ "tunnelkeeper-profile",
  "url",
  "webkit2gtk",
  "zeroize",

@@ -17,6 +17,7 @@ mod model;
 mod probe;
 mod saml;
 mod saml_window;
+mod settings;
 mod status;
 mod tray;
 mod windows;
@@ -59,7 +60,12 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let (tx, rx) = mpsc::unbounded_channel();
-            app.manage(windows::Windows::new(tx.clone()));
+            let data_dir = app.path().app_data_dir().ok();
+            let prefs = data_dir
+                .as_deref()
+                .map(settings::Prefs::load)
+                .unwrap_or_default();
+            app.manage(windows::Windows::new(tx.clone(), data_dir, prefs));
             if let Ok(dir) = app.path().app_data_dir()
                 && let Err(e) = autostart::first_run(&dir)
             {
@@ -81,7 +87,8 @@ fn main() {
             let socket = std::env::var_os(SOCKET_ENV)
                 .map_or_else(|| PathBuf::from(SOCKET_PATH), PathBuf::from);
             let ui = tray::TauriUi(app.handle().clone());
-            let agent = agent::Agent::new(socket, ui, Arc::new(tunnelkeeper_keychain::store), tx);
+            let agent = agent::Agent::new(socket, ui, Arc::new(tunnelkeeper_keychain::store), tx)
+                .with_prefs(prefs);
             tauri::async_runtime::spawn(agent.run(rx));
             Ok(())
         })
@@ -95,6 +102,16 @@ fn main() {
             windows::result_view,
             windows::status_view,
             windows::status_action,
+            windows::settings_view,
+            windows::settings_set,
+            windows::settings_profiles,
+            windows::profile_view,
+            windows::profile_action,
+            windows::profile_forget,
+            windows::profile_delete,
+            windows::profile_import,
+            windows::import_connect,
+            windows::cli_install,
             windows::about_view,
             windows::about_site,
             windows::close_window,

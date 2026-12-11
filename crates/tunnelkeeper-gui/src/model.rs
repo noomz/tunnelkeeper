@@ -115,7 +115,6 @@ fn setup_rows(s: &Setup) -> Vec<Row> {
 pub struct Extras {
     /// Asked only while the link is [`Link::NoDaemon`].
     pub setup: Option<Setup>,
-    pub install_cli: bool,
 }
 
 // ---- icon ----
@@ -161,15 +160,14 @@ pub enum Click {
     Status(String),
     DisconnectAll,
     Prompt(String),
-    Forget(String),
-    StartAtLogin,
+    /// The Settings window (T60): Forget, Start at login and Install CLI moved there.
+    Settings,
     About,
     Quit,
     /// macOS setup guide (T33).
     MoveToApplications,
     Register,
     OpenLoginItems,
-    InstallCli,
 }
 
 impl Click {
@@ -180,26 +178,23 @@ impl Click {
             Self::Status(p) => format!("status:{p}"),
             Self::DisconnectAll => "disconnect-all".into(),
             Self::Prompt(p) => format!("prompt:{p}"),
-            Self::Forget(p) => format!("forget:{p}"),
-            Self::StartAtLogin => "login".into(),
+            Self::Settings => "settings".into(),
             Self::About => "about".into(),
             Self::Quit => "quit".into(),
             Self::MoveToApplications => "move".into(),
             Self::Register => "register".into(),
             Self::OpenLoginItems => "login-items".into(),
-            Self::InstallCli => "install-cli".into(),
         }
     }
 
     pub fn parse(id: &str) -> Option<Self> {
         match id {
-            "login" => return Some(Self::StartAtLogin),
+            "settings" => return Some(Self::Settings),
             "about" => return Some(Self::About),
             "quit" => return Some(Self::Quit),
             "move" => return Some(Self::MoveToApplications),
             "register" => return Some(Self::Register),
             "login-items" => return Some(Self::OpenLoginItems),
-            "install-cli" => return Some(Self::InstallCli),
             "disconnect-all" => return Some(Self::DisconnectAll),
             _ => {}
         }
@@ -209,7 +204,6 @@ impl Click {
             "disconnect" => Self::Disconnect(TunnelId(arg.into())),
             "status" => Self::Status(arg.into()),
             "prompt" => Self::Prompt(arg.into()),
-            "forget" => Self::Forget(arg.into()),
             _ => return None,
         })
     }
@@ -221,8 +215,6 @@ pub enum Row {
     /// A Profile (or prompt) row: state dot + text; None = not clickable (T55).
     Profile(String, Dot, Option<Click>),
     Item(String, Click),
-    Check(String, bool, Click),
-    Sub(String, Vec<Row>),
     Separator,
 }
 
@@ -247,12 +239,11 @@ pub fn glyph(d: Dot) -> &'static str {
     }
 }
 
-/// `start_at_login`: None = the OS cannot say; the row is left out. `answered`: Tunnels with a
-/// prompt this GUI saw answered (their `connecting` reads "Signing in").
+/// `answered`: Tunnels with a prompt this GUI saw answered (their `connecting` reads
+/// "Signing in"). Settings works with or without a Daemon (T60).
 pub fn menu(
     link: &Link,
     m: Option<&Mirror>,
-    start_at_login: Option<bool>,
     extras: &Extras,
     answered: &BTreeSet<TunnelId>,
 ) -> Vec<Row> {
@@ -274,15 +265,7 @@ pub fn menu(
         _ => rows.push(Row::Text("Connecting to the Daemon…".into())),
     }
     rows.push(Row::Separator);
-    if let Some(on) = start_at_login {
-        rows.push(Row::Check("Start at login".into(), on, Click::StartAtLogin));
-    }
-    if extras.install_cli {
-        rows.push(Row::Item(
-            "Install Command-Line Tool…".into(),
-            Click::InstallCli,
-        ));
-    }
+    rows.push(Row::Item("Settings…".into(), Click::Settings));
     rows.push(Row::Item("About Tunnelkeeper".into(), Click::About));
     rows.push(Row::Item("Quit Tunnelkeeper".into(), Click::Quit));
     rows
@@ -321,16 +304,6 @@ fn live_rows(m: &Mirror, answered: &BTreeSet<TunnelId>) -> Vec<Row> {
     {
         rows.push(Row::Separator);
         rows.push(Row::Item("Disconnect All".into(), Click::DisconnectAll));
-    }
-    // Until the Settings window (T60) takes it over.
-    let forget: Vec<Row> = m
-        .profiles()
-        .iter()
-        .map(|p| Row::Item(p.name.clone(), Click::Forget(p.name.clone())))
-        .collect();
-    if !forget.is_empty() {
-        rows.push(Row::Separator);
-        rows.push(Row::Sub("Forget Saved Credentials".into(), forget));
     }
     rows
 }
@@ -382,7 +355,7 @@ fn profile_row(
     Row::Profile(text, dot(t.state), click)
 }
 
-fn dot(s: TunnelState) -> Dot {
+pub(crate) fn dot(s: TunnelState) -> Dot {
     use TunnelState as S;
     match s {
         S::Up | S::Reauth => Dot::Up,
@@ -393,7 +366,7 @@ fn dot(s: TunnelState) -> Dot {
 }
 
 /// Menu words for a Tunnel's state; the same stages as the status window.
-fn state_text(t: &TunnelInfo, answered: bool) -> String {
+pub(crate) fn state_text(t: &TunnelInfo, answered: bool) -> String {
     match t.state {
         TunnelState::Connecting if answered => "Signing in…".into(),
         TunnelState::Connecting => "Reaching the Gateway…".into(),

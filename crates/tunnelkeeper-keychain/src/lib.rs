@@ -24,7 +24,7 @@ mod vault;
 mod mem;
 
 pub use choice::{ENV, store};
-pub use store::{FIELDS, Saved, Store, StoreError, is_reusable, service};
+pub use store::{FIELDS, Listed, Saved, Store, StoreError, is_reusable, listed, service};
 pub use vault::{Fill, Vault};
 
 #[cfg(target_os = "linux")]

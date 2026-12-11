@@ -18,7 +18,7 @@ use secret_service::blocking::{Item, SecretService};
 use secret_service::{EncryptionType, Error};
 use zeroize::Zeroizing;
 
-use crate::{Saved, Store, StoreError, service};
+use crate::{Listed, Saved, Store, StoreError, listed, service};
 
 const STALE_ATTR: &str = "stale";
 
@@ -115,6 +115,25 @@ impl Store for SecretStore {
     fn forget(&self, profile: &str) -> Result<usize, StoreError> {
         self.with(|ss| forget(ss, profile))
     }
+
+    fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError> {
+        self.with(|ss| fields(ss, profile))
+    }
+}
+
+/// Attributes only: no unlock, no secret read (a locked item's attributes
+/// are public in the Secret Service API).
+fn fields(ss: &SecretService<'_>, profile: &str) -> Result<Vec<Listed>, StoreError> {
+    let svc = service(profile);
+    let found = ss.search_items(attrs(&svc, None)).map_err(map)?;
+    let mut out = Vec::new();
+    for item in found.unlocked.iter().chain(found.locked.iter()) {
+        let a = item.get_attributes().map_err(map)?;
+        if let Some(f) = a.get("account") {
+            out.push((f.clone(), a.get(STALE_ATTR).is_some_and(|v| v == "1")));
+        }
+    }
+    Ok(listed(out))
 }
 
 fn get(ss: &SecretService<'_>, profile: &str, field: &str) -> Result<Option<Saved>, StoreError> {

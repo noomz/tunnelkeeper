@@ -25,6 +25,7 @@ use tunnelkeeper_keychain::{Fill, Store, Vault};
 use crate::form::{self, Submitted, View};
 use crate::model::{Link, Note, NoteAction, Tracker, clean, profile_of};
 use crate::saml;
+use crate::settings::{self, ListRow, Offers, Prefs};
 use crate::status::{self, Action, Watch};
 
 /// What the task shows. Calls must not block.
@@ -71,6 +72,20 @@ pub enum Cmd {
     Warning(String, String),
     /// From a SAML window: the answer it found. Empty reply = sent.
     SamlResult(PromptId, AnswerValues, oneshot::Sender<Vec<String>>),
+    /// Settings (T60): the General switches changed.
+    Prefs(Prefs),
+    /// The Profiles list; None = the Daemon is not reachable.
+    Profiles(oneshot::Sender<Option<Vec<ListRow>>>),
+    /// `profile_get`: (TOML, rev).
+    ProfileGet(String, oneshot::Sender<Result<(String, String), String>>),
+    /// Create-only `profile_put` (Import…).
+    ProfilePut(String, String, oneshot::Sender<Result<(), String>>),
+    /// `profile_delete` of the rev the user saw, then its saved credentials go too.
+    ProfileDelete(String, String, oneshot::Sender<Result<(), String>>),
+    /// Connect whose prompts the imported credentials answer; saved once up (V33, T27).
+    ConnectWith(String, Offers),
+    /// Disconnect the Profile's Tunnel.
+    DisconnectProfile(String),
 }
 
 /// Wait between attempts to reach the Daemon.
@@ -92,10 +107,22 @@ enum Job {
 struct VaultThread(std_mpsc::Sender<Job>);
 
 impl VaultThread {
-    fn spawn(profile: String, stores: Stores, out: mpsc::UnboundedSender<Cmd>) -> Self {
+    /// `offers`: imported credentials of this Profile (T60 Import…), saved once up.
+    fn spawn(
+        profile: String,
+        stores: Stores,
+        out: mpsc::UnboundedSender<Cmd>,
+        offers: Offers,
+    ) -> Self {
         let (tx, rx) = std_mpsc::channel();
         std::thread::spawn(move || {
             let mut vault = Vault::new(profile.clone(), stores());
+            if !offers.is_empty() {
+                vault.set_save(true);
+            }
+            for (field, value) in offers {
+                vault.offer(&field, value);
+            }
             while let Ok(job) = rx.recv() {
                 match job {
                     Job::Fill(p) => {
@@ -135,6 +162,31 @@ fn forget(stores: &Stores, profile: &str) -> Result<usize, String> {
     match stores() {
         Some(s) => s.forget(profile).map_err(|e| e.to_string()),
         None => Err("saved credentials are switched off".into()),
+    }
+}
+
+/// The Daemon is not reachable: what Settings says.
+const DOWN: &str = "The Daemon is not reachable.";
+
+/// Plain words for a Profile store reply (§C.profile).
+fn profile_error(e: &ClientError) -> String {
+    match e {
+        ClientError::Api(a) => match a.code {
+            ErrorCode::ProfileBusy => "It is in use: disconnect it first.".into(),
+            ErrorCode::ProfileConflict => {
+                "It changed since this window showed it, or one with this name exists.".into()
+            }
+            ErrorCode::NoSuchProfile => "There is no such Profile any more.".into(),
+            ErrorCode::ProfileInvalid if !a.errors.is_empty() => a
+                .errors
+                .iter()
+                .map(|s| clean(s))
+                .collect::<Vec<_>>()
+                .join("; "),
+            _ => clean(&e.to_string()),
+        },
+        ClientError::Disconnected => DOWN.into(),
+        e => clean(&e.to_string()),
     }
 }
 
@@ -189,6 +241,12 @@ pub struct Agent<U: Ui> {
     seen_at: BTreeMap<TunnelId, (Instant, Option<Instant>)>,
     /// Open status windows, per Profile.
     status: BTreeMap<String, StatusWin>,
+    /// Settings (T60).
+    prefs: Prefs,
+    /// Profiles of this GUI's Connect clicks with no outcome yet (V44).
+    own: BTreeSet<String>,
+    /// Imported credentials waiting for their Tunnel's first prompt.
+    offers: BTreeMap<String, Offers>,
 }
 
 /// One status window: what it watches, and since when.
@@ -216,6 +274,35 @@ impl<U: Ui> Agent<U> {
             answered: BTreeSet::new(),
             seen_at: BTreeMap::new(),
             status: BTreeMap::new(),
+            prefs: Prefs::default(),
+            own: BTreeSet::new(),
+            offers: BTreeMap::new(),
+        }
+    }
+
+    /// The Settings switches at start, before any event is read (T60).
+    pub fn with_prefs(mut self, prefs: Prefs) -> Self {
+        self.prefs = prefs;
+        self
+    }
+
+    /// Posts a notification unless a Settings switch hides it (V44: never a prompt, a refusal,
+    /// or a failure of this GUI's own Connect that no open window shows).
+    fn note(&mut self, n: Note) {
+        let own_failure = match &n {
+            Note::Up(p) => {
+                self.own.remove(p);
+                self.offers.remove(p);
+                false
+            }
+            Note::Failed(p, _) => {
+                self.offers.remove(p);
+                self.own.remove(p) && !self.status.contains_key(p)
+            }
+            _ => false,
+        };
+        if self.prefs.shows(&n, own_failure) {
+            self.ui.notify(n);
         }
     }
 
@@ -300,6 +387,17 @@ impl<U: Ui> Agent<U> {
                     Some(Cmd::Forget(p, reply)) => self.forget(p, None, reply),
                     Some(Cmd::View(_, reply)) => { let _ = reply.send(None); }
                     Some(Cmd::StatusView(_, reply)) => { let _ = reply.send(None); }
+                    Some(Cmd::Prefs(p)) => self.prefs = p,
+                    Some(Cmd::Profiles(reply)) => { let _ = reply.send(None); }
+                    Some(
+                        Cmd::ProfileGet(_, reply),
+                    ) => { let _ = reply.send(Err(DOWN.into())); }
+                    Some(
+                        Cmd::ProfilePut(_, _, reply) | Cmd::ProfileDelete(_, _, reply),
+                    ) => { let _ = reply.send(Err(DOWN.into())); }
+                    Some(Cmd::ConnectWith(p, _)) => {
+                        self.ui.notify(Note::Refused(p, DOWN.into()));
+                    }
                     Some(Cmd::Submit(_, _, reply) | Cmd::SamlResult(_, _, reply)) => {
                         let _ = reply.send(vec!["The Daemon is not reachable.".into()]);
                     }
@@ -359,22 +457,91 @@ impl<U: Ui> Agent<U> {
                 let errors = self.answer(&id, values, c).await;
                 let _ = reply.send(errors);
             }
+            Cmd::Prefs(p) => self.prefs = p,
+            Cmd::Profiles(reply) => {
+                let _ = reply.send(Some(settings::profiles(c.mirror(), &self.answered)));
+            }
+            Cmd::ProfileGet(name, reply) => {
+                let r = match c.request(Command::ProfileGet { name }).await {
+                    Ok(r) => Ok((r.toml.unwrap_or_default(), r.rev.unwrap_or_default())),
+                    Err(e) => Err(profile_error(&e)),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::ProfilePut(name, toml, reply) => {
+                let r = c
+                    .request(Command::ProfilePut {
+                        name,
+                        toml,
+                        base_rev: None,
+                    })
+                    .await;
+                let _ = reply.send(r.map(drop).map_err(|e| profile_error(&e)));
+            }
+            Cmd::ProfileDelete(name, rev, reply) => {
+                let r = c
+                    .request(Command::ProfileDelete {
+                        name: name.clone(),
+                        base_rev: Some(rev),
+                    })
+                    .await;
+                match r {
+                    Ok(_) => {
+                        // Settings › Delete also forgets (user 2026-12-11); the Profile is gone
+                        // either way, so a keychain failure only warns.
+                        let (tx, rx) = oneshot::channel();
+                        self.forget(name.clone(), None, tx);
+                        let out = self.tx.clone();
+                        tokio::spawn(async move {
+                            if let Ok(Err(e)) = rx.await {
+                                let _ = out.send(Cmd::Warning(
+                                    name,
+                                    format!("Saved credentials not removed: {e}"),
+                                ));
+                            }
+                        });
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(profile_error(&e)));
+                    }
+                }
+            }
+            Cmd::ConnectWith(profile, offers) => {
+                if !offers.is_empty() {
+                    self.offers.insert(profile.clone(), offers);
+                }
+                self.connect(profile, c).await;
+            }
+            Cmd::DisconnectProfile(profile) => {
+                let id = c
+                    .mirror()
+                    .tunnels()
+                    .find(|t| t.profile == profile)
+                    .map(|t| t.id.clone());
+                if let Some(id) = id {
+                    self.disconnect(id, c).await;
+                }
+            }
         }
     }
 
     /// This GUI's Connect (T55): "Connecting" note and the status window at once, then the request.
     async fn connect(&mut self, profile: String, c: &mut Client) {
-        self.ui.notify(Note::Connecting(profile.clone()));
-        self.status.insert(
-            profile.clone(),
-            StatusWin {
-                watch: Watch::new(&profile, true),
-                tunnel: None,
-                clicked: Some(Instant::now()),
-                refusal_seen: false,
-            },
-        );
-        self.ui.show_status(&profile);
+        self.note(Note::Connecting(profile.clone()));
+        self.own.insert(profile.clone());
+        if self.prefs.progress_window {
+            self.status.insert(
+                profile.clone(),
+                StatusWin {
+                    watch: Watch::new(&profile, true),
+                    tunnel: None,
+                    clicked: Some(Instant::now()),
+                    refusal_seen: false,
+                },
+            );
+            self.ui.show_status(&profile);
+        }
         let r = c
             .request(Command::Connect {
                 profile: profile.clone(),
@@ -388,6 +555,8 @@ impl<U: Ui> Agent<U> {
             }
             Err(e) => {
                 let why = clean(&e.to_string());
+                self.own.remove(&profile);
+                self.offers.remove(&profile);
                 match self.status.get_mut(&profile) {
                     Some(w) => w.watch.refused = Some(why),
                     None => self.ui.notify(Note::Refused(profile, why)),
@@ -398,6 +567,7 @@ impl<U: Ui> Agent<U> {
 
     async fn disconnect(&mut self, id: TunnelId, c: &mut Client) {
         let profile = profile_of(c.mirror(), &id);
+        self.own.remove(&profile);
         self.tracker.asked(&id);
         if let Err(e) = c.request(Command::Disconnect { tunnel: id }).await {
             self.ui
@@ -529,7 +699,7 @@ impl<U: Ui> Agent<U> {
 
     fn tunnel(&mut self, t: &TunnelInfo) {
         if let Some(n) = self.tracker.tunnel(t) {
-            self.ui.notify(n);
+            self.note(n);
         }
         self.saw(t);
         self.settle(t);
@@ -575,7 +745,7 @@ impl<U: Ui> Agent<U> {
 
     fn removed(&mut self, id: &TunnelId) {
         if let Some(n) = self.tracker.removed(id) {
-            self.ui.notify(n);
+            self.note(n);
         }
         self.answered.remove(id);
         self.seen_at.remove(id);
@@ -587,7 +757,7 @@ impl<U: Ui> Agent<U> {
     fn resynced(&mut self, m: &Mirror) {
         self.link = Link::Up;
         for n in self.tracker.resync(m) {
-            self.ui.notify(n);
+            self.note(n);
         }
         let gone: Vec<TunnelId> = self
             .vaults
@@ -700,8 +870,15 @@ impl<U: Ui> Agent<U> {
             return;
         }
         o.filling = true;
+        let offers = &mut self.offers;
         let vault = self.vaults.entry(o.info.tunnel.clone()).or_insert_with(|| {
-            VaultThread::spawn(o.profile.clone(), self.stores.clone(), self.tx.clone())
+            let mine = offers.remove(&o.profile).unwrap_or_default();
+            VaultThread::spawn(
+                o.profile.clone(),
+                self.stores.clone(),
+                self.tx.clone(),
+                mine,
+            )
         });
         vault.send(job(o.info.clone()));
     }
