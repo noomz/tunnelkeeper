@@ -1,0 +1,13 @@
+{
+  "identifier": "status",
+  "description": "Status windows: one Tunnel's progress, result and actions (T55).",
+  "windows": [
+    "status-*"
+  ],
+  "permissions": [
+    "allow-status-view",
+    "allow-status-action",
+    "allow-close-window",
+    "allow-fit-window"
+  ]
+}

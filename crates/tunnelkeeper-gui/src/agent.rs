@@ -5,7 +5,7 @@
 //! block and may show a system dialog; its jobs run in order. Saved values answer a prompt without
 //! the user only when this GUI's own connect raised it; any other prompt waits for a submit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,18 +23,23 @@ use tunnelkeeper_api::{Client, ClientError, ErrorCode, Mirror, Update};
 use tunnelkeeper_keychain::{Fill, Store, Vault};
 
 use crate::form::{self, Submitted, View};
-use crate::model::{Link, Note, Tracker, clean, profile_of};
+use crate::model::{Link, Note, NoteAction, Tracker, clean, profile_of};
 use crate::saml;
+use crate::status::{self, Action, Watch};
 
 /// What the task shows. Calls must not block.
 pub trait Ui: Send + 'static {
-    fn render(&self, link: &Link, mirror: Option<&Mirror>);
+    /// `answered`: Tunnels with a prompt this GUI saw answered (menu reads "Signing in").
+    fn render(&self, link: &Link, mirror: Option<&Mirror>, answered: &BTreeSet<TunnelId>);
     fn notify(&self, note: Note);
     /// Open (or raise) the window of a prompt, with focus.
     fn show_prompt(&self, id: &PromptId);
     /// Open (or raise) the built-in SAML window of a prompt (T32).
     fn show_saml(&self, id: &PromptId, title: &str, target: &saml::Target);
     fn close_prompt(&self, id: &PromptId);
+    /// Open (or raise) the status window of a Profile (T55).
+    fn show_status(&self, profile: &str);
+    fn close_status(&self, profile: &str);
 }
 
 /// What this Client can host (V27: grants nothing).
@@ -45,7 +50,17 @@ pub type Stores = Arc<dyn Fn() -> Option<Box<dyn Store>> + Send + Sync>;
 pub enum Cmd {
     Connect(String),
     Disconnect(TunnelId),
+    DisconnectAll,
     OpenPrompt(PromptId),
+    /// The menu row of a Profile with a Tunnel: its status window (T55).
+    Status(String),
+    /// None = nothing to show: the window closes.
+    StatusView(String, oneshot::Sender<Option<status::View>>),
+    StatusAction(String, Action),
+    /// The user closed a status window.
+    StatusClosed(String),
+    /// A notification button.
+    NoteAction(String, NoteAction),
     /// None = the prompt is closed.
     View(PromptId, oneshot::Sender<Option<View>>),
     /// Empty = sent; else what to tell the user.
@@ -168,6 +183,23 @@ pub struct Agent<U: Ui> {
     tracker: Tracker,
     open: BTreeMap<PromptId, Open>,
     vaults: BTreeMap<TunnelId, VaultThread>,
+    /// Tunnels with a prompt this GUI saw answered (T55: "Signing in").
+    answered: BTreeSet<TunnelId>,
+    /// When this GUI first saw each Tunnel, and saw it up.
+    seen_at: BTreeMap<TunnelId, (Instant, Option<Instant>)>,
+    /// Open status windows, per Profile.
+    status: BTreeMap<String, StatusWin>,
+}
+
+/// One status window: what it watches, and since when.
+struct StatusWin {
+    watch: Watch,
+    /// None = the `connect` reply is on its way.
+    tunnel: Option<TunnelId>,
+    /// This GUI's Connect click; None for a window opened from the menu.
+    clicked: Option<Instant>,
+    /// The page has drawn the refusal; else closing the window sends it as a notification.
+    refusal_seen: bool,
 }
 
 impl<U: Ui> Agent<U> {
@@ -181,13 +213,16 @@ impl<U: Ui> Agent<U> {
             tracker: Tracker::default(),
             open: BTreeMap::new(),
             vaults: BTreeMap::new(),
+            answered: BTreeSet::new(),
+            seen_at: BTreeMap::new(),
+            status: BTreeMap::new(),
         }
     }
 
     /// Runs until every command sender is gone.
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         let mut client: Option<Client> = None;
-        self.ui.render(&self.link, None);
+        self.ui.render(&self.link, None, &self.answered);
         loop {
             let Some(c) = client.as_mut() else {
                 let connect = Client::connect(self.socket.clone(), CAPS.map(String::from).to_vec());
@@ -197,7 +232,7 @@ impl<U: Ui> Agent<U> {
                         self.tracker.attach(c.mirror());
                         let c = client.insert(c);
                         self.prompts(c.mirror());
-                        self.ui.render(&self.link, Some(c.mirror()));
+                        self.ui.render(&self.link, Some(c.mirror()), &self.answered);
                     }
                     Ok(Err(e)) => {
                         self.down(&e, None);
@@ -229,7 +264,7 @@ impl<U: Ui> Agent<U> {
                     }
                 },
             }
-            self.ui.render(&self.link, Some(c.mirror()));
+            self.ui.render(&self.link, Some(c.mirror()), &self.answered);
         }
     }
 
@@ -248,7 +283,7 @@ impl<U: Ui> Agent<U> {
         } else {
             Link::Down(hint(Os::current(), kind, membership))
         };
-        self.ui.render(&self.link, m);
+        self.ui.render(&self.link, m, &self.answered);
     }
 
     /// Not attached yet: answer commands while waiting. False = shut down.
@@ -264,6 +299,7 @@ impl<U: Ui> Agent<U> {
                     }
                     Some(Cmd::Forget(p, reply)) => self.forget(p, None, reply),
                     Some(Cmd::View(_, reply)) => { let _ = reply.send(None); }
+                    Some(Cmd::StatusView(_, reply)) => { let _ = reply.send(None); }
                     Some(Cmd::Submit(_, _, reply) | Cmd::SamlResult(_, _, reply)) => {
                         let _ = reply.send(vec!["The Daemon is not reachable.".into()]);
                     }
@@ -275,25 +311,33 @@ impl<U: Ui> Agent<U> {
 
     async fn command(&mut self, cmd: Cmd, c: &mut Client) {
         match cmd {
-            Cmd::Connect(profile) => {
-                let r = c
-                    .request(Command::Connect {
-                        profile: profile.clone(),
-                    })
-                    .await;
-                if let Err(e) = r {
-                    self.ui
-                        .notify(Note::Refused(profile, clean(&e.to_string())));
+            Cmd::Connect(profile) => self.connect(profile, c).await,
+            Cmd::Disconnect(id) => self.disconnect(id, c).await,
+            Cmd::DisconnectAll => {
+                let up: Vec<TunnelId> = c
+                    .mirror()
+                    .tunnels()
+                    .filter(|t| matches!(t.state, TunnelState::Up | TunnelState::Reauth))
+                    .map(|t| t.id.clone())
+                    .collect();
+                for id in up {
+                    self.disconnect(id, c).await;
                 }
             }
-            Cmd::Disconnect(id) => {
-                let profile = profile_of(c.mirror(), &id);
-                self.tracker.asked(&id);
-                if let Err(e) = c.request(Command::Disconnect { tunnel: id }).await {
-                    self.ui
-                        .notify(Note::Refused(profile, clean(&e.to_string())));
+            Cmd::Status(profile) => self.open_status(&profile, c.mirror()),
+            Cmd::StatusView(profile, reply) => {
+                let v = self.status_view(&profile, c.mirror());
+                if v.is_some()
+                    && let Some(w) = self.status.get_mut(&profile)
+                {
+                    w.refusal_seen |= w.watch.refused.is_some();
                 }
+                let _ = reply.send(v);
             }
+            Cmd::StatusAction(profile, action) => self.status_action(profile, action, c).await,
+            Cmd::StatusClosed(profile) => self.status_closed(&profile),
+            Cmd::NoteAction(profile, NoteAction::Show) => self.open_status(&profile, c.mirror()),
+            Cmd::NoteAction(profile, NoteAction::Retry) => self.connect(profile, c).await,
             Cmd::OpenPrompt(id) => self.open_prompt(&id, c.mirror()),
             Cmd::View(id, reply) => match self.open.get_mut(&id) {
                 Some(o) if o.fill.is_some() => {
@@ -315,6 +359,123 @@ impl<U: Ui> Agent<U> {
                 let errors = self.answer(&id, values, c).await;
                 let _ = reply.send(errors);
             }
+        }
+    }
+
+    /// This GUI's Connect (T55): "Connecting" note and the status window at once, then the request.
+    async fn connect(&mut self, profile: String, c: &mut Client) {
+        self.ui.notify(Note::Connecting(profile.clone()));
+        self.status.insert(
+            profile.clone(),
+            StatusWin {
+                watch: Watch::new(&profile, true),
+                tunnel: None,
+                clicked: Some(Instant::now()),
+                refusal_seen: false,
+            },
+        );
+        self.ui.show_status(&profile);
+        let r = c
+            .request(Command::Connect {
+                profile: profile.clone(),
+            })
+            .await;
+        match r {
+            Ok(reply) => {
+                if let Some(w) = self.status.get_mut(&profile) {
+                    w.tunnel = reply.tunnel;
+                }
+            }
+            Err(e) => {
+                let why = clean(&e.to_string());
+                match self.status.get_mut(&profile) {
+                    Some(w) => w.watch.refused = Some(why),
+                    None => self.ui.notify(Note::Refused(profile, why)),
+                }
+            }
+        }
+    }
+
+    async fn disconnect(&mut self, id: TunnelId, c: &mut Client) {
+        let profile = profile_of(c.mirror(), &id);
+        self.tracker.asked(&id);
+        if let Err(e) = c.request(Command::Disconnect { tunnel: id }).await {
+            self.ui
+                .notify(Note::Refused(profile, clean(&e.to_string())));
+        }
+    }
+
+    /// From the menu or a notification: the window of the Profile's current Tunnel.
+    fn open_status(&mut self, profile: &str, m: &Mirror) {
+        if !self.status.contains_key(profile) {
+            let tunnel = m
+                .tunnels()
+                .find(|t| t.profile == profile)
+                .map(|t| t.id.clone());
+            let Some(id) = tunnel else {
+                return;
+            };
+            let mut watch = Watch::new(profile, false);
+            watch.answered = self.answered.contains(&id);
+            if let Some(t) = m.tunnel(&id) {
+                watch.saw(t);
+            }
+            self.status.insert(
+                profile.to_owned(),
+                StatusWin {
+                    watch,
+                    tunnel: Some(id),
+                    clicked: None,
+                    refusal_seen: false,
+                },
+            );
+        }
+        self.ui.show_status(profile);
+    }
+
+    fn status_view(&self, profile: &str, m: &Mirror) -> Option<status::View> {
+        let w = self.status.get(profile)?;
+        let t = match &w.tunnel {
+            // Gone (cancelled, dismissed): nothing left to show.
+            Some(id) => Some(m.tunnel(id)?),
+            None => None,
+        };
+        let kind = t.and_then(|t| m.prompts().find(|p| p.tunnel == t.id).map(|p| p.kind));
+        let now = Instant::now();
+        let seen = t.and_then(|t| self.seen_at.get(&t.id));
+        let since = match t.map(|t| t.state) {
+            Some(TunnelState::Up | TunnelState::Reauth) => seen.and_then(|s| s.1),
+            _ => w.clicked.or_else(|| seen.map(|s| s.0)),
+        };
+        let elapsed = since.map(|s| now.saturating_duration_since(s).as_secs());
+        status::view(&w.watch, t, kind, elapsed)
+    }
+
+    async fn status_action(&mut self, profile: String, action: Action, c: &mut Client) {
+        let tunnel = self.status.get(&profile).and_then(|w| w.tunnel.clone());
+        match action {
+            Action::Cancel | Action::Disconnect => {
+                self.status.remove(&profile);
+                self.ui.close_status(&profile);
+                if let Some(id) = tunnel {
+                    self.disconnect(id, c).await;
+                }
+            }
+            // V3: a new attempt only on this click.
+            Action::Retry => self.connect(profile, c).await,
+            Action::Hide | Action::Close => {
+                self.status_closed(&profile);
+                self.ui.close_status(&profile);
+            }
+        }
+    }
+
+    /// A refusal the page never drew still reaches the user.
+    fn status_closed(&mut self, profile: &str) {
+        if let Some(w) = self.status.remove(profile)
+            && let (Some(why), false) = (w.watch.refused, w.refusal_seen)
+        {
+            self.ui.notify(Note::Refused(profile.to_owned(), why));
         }
     }
 
@@ -361,7 +522,29 @@ impl<U: Ui> Agent<U> {
         if let Some(n) = self.tracker.tunnel(t) {
             self.ui.notify(n);
         }
+        self.saw(t);
         self.settle(t);
+    }
+
+    /// Times and stages the status windows draw from.
+    fn saw(&mut self, t: &TunnelInfo) {
+        let now = Instant::now();
+        let at = self.seen_at.entry(t.id.clone()).or_insert((now, None));
+        match t.state {
+            TunnelState::Up | TunnelState::Reauth => {
+                at.1.get_or_insert(now);
+            }
+            _ => at.1 = None,
+        }
+        if let Some(w) = self.status.get_mut(&t.profile) {
+            // The reply may come after the first event of its Tunnel (§C.api).
+            if w.tunnel.is_none() && w.clicked.is_some() && t.state != TunnelState::Failed {
+                w.tunnel = Some(t.id.clone());
+            }
+            if w.tunnel.as_ref() == Some(&t.id) {
+                w.watch.saw(t);
+            }
+        }
     }
 
     /// Tells the vault how the Tunnel's attempt ended, if it did.
@@ -385,6 +568,8 @@ impl<U: Ui> Agent<U> {
         if let Some(n) = self.tracker.removed(id) {
             self.ui.notify(n);
         }
+        self.answered.remove(id);
+        self.seen_at.remove(id);
         if let Some(v) = self.vaults.remove(id) {
             v.send(Job::Failed(None));
         }
@@ -407,8 +592,11 @@ impl<U: Ui> Agent<U> {
             }
         }
         for t in m.tunnels() {
+            self.saw(t);
             self.settle(t);
         }
+        self.answered.retain(|id| m.tunnel(id).is_some());
+        self.seen_at.retain(|id, _| m.tunnel(id).is_some());
         let closed: Vec<PromptId> = self
             .open
             .keys()
@@ -583,6 +771,12 @@ impl<U: Ui> Agent<U> {
             Ok(_) => {
                 if let (Some(fill), Some(v)) = (o.fill.take(), self.vaults.get(&o.info.tunnel)) {
                     v.send(Job::Answered(fill, typed));
+                }
+                self.answered.insert(o.info.tunnel.clone());
+                if let Some(w) = self.status.get_mut(&o.profile)
+                    && w.tunnel.as_ref() == Some(&o.info.tunnel)
+                {
+                    w.watch.answered = true;
                 }
                 // Stays known until its `prompt_closed`, so it is not raised again.
                 o.show = false;

@@ -1,0 +1,202 @@
+/* Status window (T55): steps, one-height slots, mascot scene. */
+.sub.ok { color: #1E9E4A; } .sub.bad { color: var(--error); } .sub.warn { color: var(--warn); }
+@media (prefers-color-scheme: dark) { .sub.ok { color: #32D74B; } }
+.steps { list-style: none; margin: 0 0 14px; padding: 0; }
+.steps li { display: grid; grid-template-columns: 18px 1fr; gap: 10px; align-items: start; padding: 4px 0; height: 40px; }
+.steps li > div > span { display: block; }
+.steps li.todo > div > span { color: var(--fg2); }
+.steps li.active > div > span { font-weight: 600; }
+.steps small { display: block; font-size: 12px; color: var(--fg2); margin-top: 1px; }
+.steps i { width: 16px; height: 16px; margin-top: 1px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font: 700 10px/1 system-ui; font-style: normal; }
+.steps .todo i { border: 1.5px solid var(--field-border); }
+.steps .done i { background: var(--accent); color: #fff; } .steps .done i::after { content: "✓"; }
+.steps .fail i { background: var(--danger); color: #fff; } .steps .fail i::after { content: "✕"; }
+.steps .fail > div > span { color: var(--error); font-weight: 600; }
+.steps .active i { border: 2px solid var(--sep); border-top-color: var(--accent); }
+.steps .wait i { border: 2px solid var(--accent); } .steps .wait > div > span { font-weight: 600; } .steps .wait i::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.slot { height: 40px; overflow: hidden; margin: 0; display: flex; align-items: center; }
+.callout.slot { padding: 7px 11px; }
+
+
+.titles{margin:0 0 10px} .titles h1{font-size:15px}
+
+/* Mascot scene: pure CSS + inline SVG (CSP default-src 'self'); still pose under Reduce motion. */
+.scene { display: block; width: 440px; height: 150px; margin: -20px -22px 12px; }
+html.linux .scene { margin-top: -20px; }
+.scene * { transform-box: fill-box; }
+.soil { fill: #EFE9FA; } .strata { fill: none; stroke: #E0D6F3; stroke-width: 1.2; } .surface { stroke: #D6CAEE; stroke-width: 1.5; }
+.tunnel { fill: #D9CCF0; } 
+.mac .lid, .mac .base { fill: #8E86A8; } .mac .screen { fill: #C9F2EC; } .gw .slot2 { fill: #fff; opacity: .55; } .gw .led { fill: #14B8A6; } .gw rect { fill: #5B4FD6; } .gw path { stroke: #5B4FD6; stroke-width: 2; stroke-linecap: round; fill: none; }
+.door path { fill: #6D5BD0; } .door .hole { fill: #FFD27A; }
+.fur { fill: #fff; stroke: #CFC6E6; stroke-width: 1; } .eyes ellipse { fill: #2E2466; } .nose { fill: #F49AB8; }
+.lamp { fill: #FFC24A; } .glow { fill: #FFE9A8; opacity: .55; } .beam { fill: #FFD36B; opacity: 0; }
+.key circle, .key rect { fill: #F5A524; } .stars path { fill: #F5A524; } .rays path { stroke: #F5A524; stroke-width: 1.8; stroke-linecap: round; }
+.dirt circle { fill: #B8A6E0; } .packets circle { fill: #14B8A6; } .rocks circle { fill: #A99BCF; }
+@media (prefers-color-scheme: dark) {
+ .soil { fill: #2A2440; } .strata { stroke: #342D4E; } .surface { stroke: #3D355A; } .tunnel { fill: #201A33; } .beam { fill: #FFD36B; } .s-reach .beam, .s-config .beam, .s-reconnect .beam { opacity: .2; }
+ .mac .lid, .mac .base { fill: #9A93B5; } .mac .screen { fill: #1E4E4A; } .gw rect, .door path { fill: #7C6FF0; } .gw path { stroke: #7C6FF0; }
+ .fur { stroke: #8F85B5; } .dirt circle { fill: #4C4170; } .rocks circle { fill: #5A4E82; }
+}
+/* defaults hidden */
+.key, .stars, .rays, .daze, .rocks, .packets, .dirt, .door { opacity: 0; }
+.mole { transform: translate(var(--x, 60px), 112px) scale(1.2); transition: transform 1.2s ease-in-out; }
+.digclip { transform-origin: left center; transform: scaleX(var(--dig, .1)); transition: transform 1.2s ease-in-out; }
+.shaftR { opacity: 0; transition: opacity .3s; } 
+
+/* reaching the Gateway: dig, dirt flies */
+.s-reach { --x: 156px; --dig: .38; }
+.s-reach .mole-body { animation: waddle .5s ease-in-out infinite alternate; }
+.s-reach .pawL { animation: digL .25s ease-in-out infinite alternate; } .s-reach .pawR { animation: digR .25s ease-in-out infinite alternate; }
+.s-reach .dirt, .s-reconnect .dirt { opacity: 1; }
+.dirt circle { transform: translate(var(--dx), 104px); }
+.s-reach .dirt circle, .s-reconnect .dirt circle { animation: fling .7s ease-out infinite; }
+.dirt circle:nth-child(2) { animation-delay: .18s !important; } .dirt circle:nth-child(3) { animation-delay: .35s !important; } .dirt circle:nth-child(4) { animation-delay: .52s !important; }
+.s-reach .dirt { --dx: 176px; } .s-reconnect .dirt { --dx: 290px; }
+.s-reach .beam, .s-config .beam, .s-reconnect .beam { opacity: .3; }
+.s-reach .door, .s-wait .door, .s-sign .door, .s-fail-auth .door { opacity: 1; }
+
+/* waiting for you: at the door, turns to you, lamp pulses, paw waves */
+.s-wait { --x: 224px; --dig: .56; }
+.s-wait .glow { animation: pulse 1.6s ease-in-out infinite; }
+.s-wait .pawR { animation: wave .9s ease-in-out infinite; transform-origin: 0 100%; }
+.s-wait .mole-body { animation: bob 1.6s ease-in-out infinite; }
+
+/* signing in: key turns in the lock */
+.s-sign { --x: 224px; --dig: .56; }
+.s-sign .key { opacity: 1; animation: turn 1.2s ease-in-out infinite; transform-origin: 20% 50%; }
+.s-sign .door .hole { animation: blink 1.2s ease-in-out infinite; }
+
+/* routes and DNS: door gone, digs on, packets follow */
+.s-config { --x: 340px; --dig: .80; }
+.s-config .mole-body { animation: waddle .5s ease-in-out infinite alternate; }
+.s-config .pawL { animation: digL .25s ease-in-out infinite alternate; } .s-config .pawR { animation: digR .25s ease-in-out infinite alternate; }
+.s-config .packets, .s-up .packets { opacity: 1; }
+.packets circle { animation: travel 1.8s linear infinite; } .packets circle:nth-child(2) { animation-delay: .6s; } .packets circle:nth-child(3) { animation-delay: 1.2s; }
+.s-config .packets circle { --to: 260px; }
+
+/* connected: out of the far shaft, jumps, lamp lit */
+.s-up { --x: 372px; --dig: 1; }
+.s-up .shaftR { opacity: 1; transition-delay: 1.1s; }
+.s-up .mole { transform: translate(368px, 50px) scale(1.2); transition-delay: .6s; }
+.s-up .mole-body { animation: hop .9s cubic-bezier(.3,0,.4,1) infinite; }
+.s-up .rays { opacity: 1; animation: shine 1.8s ease-in-out infinite; transform-origin: 50% 100%; }
+.s-up .glow { opacity: .9; }
+.s-up .packets circle { --to: 330px; }
+
+/* failed: dazed, lamp off */
+.s-fail-auth { --x: 224px; --dig: .56; } .s-fail-route { --x: 270px; --dig: .64; }
+[class*="s-fail"] .lamp { fill: #9C94B0; } [class*="s-fail"] .glow { opacity: 0; }
+[class*="s-fail"] .eyes { opacity: 0; } [class*="s-fail"] .daze { opacity: 1; stroke: #2E2466; stroke-width: 1.4; stroke-linecap: round; }
+[class*="s-fail"] .stars { opacity: 1; animation: orbit 1.4s linear infinite; transform-origin: 50% 230%; }
+[class*="s-fail"] .mole-body { transform: rotate(-8deg); transform-origin: 50% 100%; }
+.s-fail-route .rocks { opacity: 1; }
+
+/* reconnecting: cave-in, digs through, lamp flickers */
+.s-reconnect { --x: 270px; --dig: .64; }
+.s-reconnect .rocks { opacity: 1; }
+.s-reconnect .lamp { animation: flicker 1.3s steps(1) infinite; }
+.s-reconnect .mole-body { animation: waddle .5s ease-in-out infinite alternate; }
+.s-reconnect .pawL { animation: digL .25s ease-in-out infinite alternate; } .s-reconnect .pawR { animation: digR .25s ease-in-out infinite alternate; }
+
+@keyframes waddle { from { transform: rotate(-4deg); } to { transform: rotate(4deg); } }
+@keyframes digL { from { transform: translate(0,0); } to { transform: translate(3px,-3px); } }
+@keyframes digR { from { transform: translate(0,-3px); } to { transform: translate(3px,0); } }
+@keyframes fling { 0% { transform: translate(var(--dx), 104px); opacity: 1; } 100% { transform: translate(calc(var(--dx) - 34px), 82px); opacity: 0; } }
+@keyframes pulse { 50% { opacity: .95; transform: scale(1.25); } }
+@keyframes wave { 0%,100% { transform: rotate(0); } 50% { transform: translate(2px,-8px) rotate(-25deg); } }
+@keyframes bob { 50% { transform: translateY(-1.5px); } }
+@keyframes turn { 0%,30% { transform: rotate(0); } 60%,100% { transform: rotate(90deg); } }
+@keyframes blink { 50% { opacity: .3; } }
+@keyframes travel { from { transform: translate(50px,0); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } to { transform: translate(var(--to),0); opacity: 0; } }
+@keyframes hop { 0%,100% { transform: translateY(0); } 35% { transform: translateY(-10px); } 60% { transform: translateY(0); } }
+@keyframes shine { 50% { opacity: .35; transform: scale(1.15); } }
+@keyframes orbit { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+@keyframes flicker { 0%,100% { fill: #FFC24A; } 20% { fill: #9C94B0; } 30% { fill: #FFC24A; } 60% { fill: #9C94B0; } 65% { fill: #FFC24A; } }
+@media (prefers-reduced-motion: reduce) { .scene *, .scene { animation: none !important; transition: none !important; } }
+
+/* natural palette (feedback 2026-12-11): grass + soil */
+.soil { fill: #B98A5E; } .soil2 { fill: #A57750; } .strata { stroke: #8E6440; stroke-opacity: .35; stroke-width: 1.4; }
+.grass { fill: #6CB548; } .tufts { fill: none; stroke: #4E9A34; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tunnel { fill: #6E4A2E; }
+.mac .lid { fill: #9AA3AE; } .mac .screen { fill: #BFEFF7; } .mac .base { fill: #C7CDD4; }
+.gw .unit { fill: #4A5568; } .gw .vent { fill: #fff; opacity: .35; } .gw .led { fill: #34D399; } .gw .arc { fill: none; stroke: #4A5568; stroke-width: 2.2; stroke-linecap: round; }
+.gw .l2 { animation: led 1.1s steps(1) infinite; } .gw .a1 { animation: arc 1.6s ease-in-out infinite; } .gw .a2 { animation: arc 1.6s ease-in-out .3s infinite; }
+@keyframes led { 50% { fill: #A7F3D0; } } @keyframes arc { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
+.door path { fill: #8A5A2B; } .door .hole { fill: #F5C451; }
+.dirt circle { fill: #8E6440; } .rocks circle { fill: #8B8F96; } .packets circle { fill: #F5C451; }
+.fur { stroke: #B9AFC9; }
+@media (prefers-color-scheme: dark) {
+ .soil { fill: #4A3424; } .soil2 { fill: #3E2B1E; } .strata { stroke: #2B1D13; stroke-opacity: .6; }
+ .grass { fill: #2F6B2A; } .tufts { stroke: #275A22; } .tunnel { fill: #24170F; }
+ .mac .lid { fill: #6B7280; } .mac .screen { fill: #2B6F7A; } .mac .base { fill: #7C8591; }
+ .gw .unit { fill: #8C96A6; } .gw .arc { stroke: #8C96A6; } .gw .vent { fill: #1F2430; opacity: .5; }
+ .door path { fill: #6B4421; } .dirt circle { fill: #6B4A30; } .rocks circle { fill: #6B6F76; } .fur { stroke: #8F85B5; }
+}
+@media (prefers-reduced-motion: reduce) { .scene *, .scene { animation: none !important; transition: none !important; } }
+
+/* tunnel craft (feedback 2026-12-11) */
+.tunnel { fill: #6B4528; } .ceiling { fill: #4E311B; opacity: .55; } .floor { fill: #8A5E3A; }
+.props rect { fill: #B07A45; stroke: #7A5030; stroke-width: .8; }
+.mound { fill: #9C6B42; } .pebbles ellipse { fill: #8C7A68; } .roots { fill: none; stroke: #7E5A34; stroke-width: 1.2; stroke-linecap: round; opacity: .7; }
+@media (prefers-color-scheme: dark) {
+ .tunnel { fill: #22150C; } .ceiling { fill: #120A05; } .floor { fill: #3A2617; }
+ .props rect { fill: #6E4A28; stroke: #3E2814; } .mound { fill: #5A3D27; } .pebbles ellipse { fill: #5E5348; } .roots { stroke: #3B2A18; }
+}
+.face { transform: translateX(calc(28px + 388px * var(--dig, .1))); transition: transform 1.2s ease-in-out; }
+.s-up .face { opacity: 0; }
+.s-reach { --x: 162px; } .s-config { --x: 326px; }
+.s-reconnect, .s-fail-route { --dig: .8; --x: 276px; }
+
+/* sky (feedback 2026-12-11) */
+.sky { fill: url(#tk-day); } .night { display: none; }
+.sun circle { fill: #FFC83D; } .sunrays { stroke: #FFC83D; stroke-width: 1.6; stroke-linecap: round; }
+.sun { transform-origin: 318px 18px; transform-box: view-box; animation: spin 24s linear infinite; }
+.bird { fill: none; stroke: #4B5563; stroke-width: 1.3; stroke-linecap: round; animation: flap .5s ease-in-out infinite alternate; transform-origin: center; }
+.b2 { animation-delay: .15s; } .b3 { animation-delay: .3s; }
+.birds { animation: fly 16s linear infinite; }
+.cloud { fill: #fff; opacity: .95; } .c1 { animation: drift 30s linear infinite; } .c2 { animation: drift 40s linear infinite -12s; }
+@media (prefers-color-scheme: dark) {
+ .sky { fill: url(#tk-night); } .day { display: none; } .night { display: inline; }
+ .moon { fill: #F4EBC6; } .twinkle circle { fill: #fff; animation: tw 2.4s ease-in-out infinite; }
+ .twinkle circle:nth-child(2n) { animation-delay: .8s; } .twinkle circle:nth-child(3n) { animation-delay: 1.6s; }
+ .cloud { fill: #3A4672; opacity: .7; }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes flap { from { transform: scaleY(1); } to { transform: scaleY(-.4); } }
+@keyframes fly { from { transform: translateX(-160px); } to { transform: translateX(300px); } }
+@keyframes drift { 0% { transform: translateX(-140px); } 100% { transform: translateX(320px); } }
+@keyframes tw { 50% { opacity: .25; } }
+/* natural mole sprite (side view) */
+.fur2 { fill: #4A3F3B; } .belly { fill: #625550; } .tail { fill: none; stroke: #4A3F3B; stroke-width: 2.4; stroke-linecap: round; }
+.hand { fill: #F29BB0; stroke: #D97C93; stroke-width: .6; } .hand.back { fill: #DE8AA0; } .claw { stroke: #F5EDE4; stroke-width: 1; stroke-linecap: round; }
+.foot { fill: #DE8AA0; } .nose { fill: #F29BB0; } .nosetip { fill: #C9607C; } .whisk { stroke: #2A2321; stroke-width: .5; stroke-linecap: round; opacity: .7; }
+.eyes circle { fill: #120D0C; } .eyes .shine { fill: #fff; }
+.helmet { fill: #F5B700; stroke: #C98F00; stroke-width: .7; } .brim { fill: #E0A200; } .lamp { fill: #FFF1B8; stroke: #E0A200; stroke-width: .8; }
+[class*="s-fail"] .daze { stroke: #F5EDE4; stroke-width: 1.2; }
+@media (prefers-color-scheme: dark) { .fur2 { fill: #5A4D48; } .belly { fill: #6E605A; } .tail { stroke: #5A4D48; } }
+.pawR { transform-origin: 15% 60%; } .pawL { transform-origin: 20% 60%; }
+@keyframes digL { from { transform: rotate(-20deg); } to { transform: rotate(25deg); } }
+@keyframes digR { from { transform: rotate(25deg) translate(1px,0); } to { transform: rotate(-30deg) translate(2px,-1px); } }
+@keyframes wave { 0%,100% { transform: rotate(0); } 50% { transform: rotate(-55deg) translate(1px,-3px); } }
+.s-reach { --x: 140px; } .s-wait, .s-sign, .s-fail-auth { --x: 208px; } .s-config { --x: 302px; }
+.s-reconnect, .s-fail-route { --x: 258px; }
+.s-reach .dirt { --dx: 150px; } .s-reconnect .dirt { --dx: 262px; }
+.s-up .mole { transform: translate(346px, 50px) scale(1.2); }
+.s-up .rays { transition: opacity .3s 1.6s; } .rays { transition: opacity .2s; }
+[class*="s-fail"] .mole-body { transform: rotate(10deg); transform-origin: 30% 100%; }
+[class*="s-fail"] .stars { transform-origin: 50% 260%; }
+
+.s-up .mole { transform: translate(334px, 50px) scale(1.2); }
+
+/* simplified cute mole (feedback 2026-12-11: no claws, whiskers, tail; no dark-fur + pink-skin) */
+.fur3 { fill: #8A6248; } .muzzle, .mitt, .foot { fill: #EBC9A4; } .mitt.back { fill: #D9B48D; }
+.nose { fill: #D9787A; } .cheek { fill: #F0A48E; opacity: .55; }
+.eyes circle { fill: #2B1D16; } .eyes .shine { fill: #fff; }
+[class*="s-fail"] .daze { stroke: #2B1D16; stroke-width: 1.2; }
+@media (prefers-color-scheme: dark) { .fur3 { fill: #A0765A; } }
+.pawR { transform-origin: 30% 70%; } .pawL { transform-origin: 30% 70%; }
+@keyframes digR { from { transform: rotate(20deg); } to { transform: rotate(-25deg) translate(2px,-1px); } }
+@keyframes digL { from { transform: rotate(-15deg); } to { transform: rotate(20deg); } }
+.s-up .rays { animation: shine 1.8s ease-in-out 1.6s infinite; opacity: 0; transition: opacity .3s 1.6s; }
+.s-up .rays { opacity: 1; }

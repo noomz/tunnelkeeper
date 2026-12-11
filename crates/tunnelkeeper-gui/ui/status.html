@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tunnelkeeper</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="status.css"></head>
+<body>
+<div id="root" class="s-reach">
+<svg class="scene" viewBox="0 0 440 150" aria-hidden="true" focusable="false">
+ <defs><linearGradient id="tk-day" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#BFE3FF"/><stop offset="1" stop-color="#E8F6FF"/></linearGradient><linearGradient id="tk-night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0B1230"/><stop offset="1" stop-color="#1E2A55"/></linearGradient></defs>
+ <rect class="sky" x="0" y="0" width="440" height="52"/>
+ <g class="day"><g class="sun"><circle cx="318" cy="18" r="8"/><path class="sunrays" d="M318 4 v-3 M318 32 v3 M304 18 h-3 M332 18 h3 M308 8 l-2 -2 M328 28 l2 2 M328 8 l2 -2 M308 28 l-2 2"/></g>
+  <g class="birds"><path class="bird b1" d="M150 16 q4 -4 8 0 q4 -4 8 0"/><path class="bird b2" d="M176 10 q3 -3 6 0 q3 -3 6 0"/><path class="bird b3" d="M200 20 q3 -3 6 0 q3 -3 6 0"/></g></g>
+ <g class="night"><path class="moon" d="M322 8 a11 11 0 1 0 8 19 a9 9 0 1 1 -8 -19 Z"/>
+  <g class="twinkle"><circle cx="110" cy="10" r="1"/><circle cx="150" cy="24" r=".8"/><circle cx="196" cy="8" r="1.1"/><circle cx="236" cy="30" r=".8"/><circle cx="262" cy="12" r="1"/><circle cx="352" cy="34" r=".9"/><circle cx="372" cy="10" r="1"/><circle cx="90" cy="34" r=".8"/></g></g>
+ <g class="clouds"><path class="cloud c1" d="M120 30 a6 6 0 0 1 8 -6 a8 8 0 0 1 14 2 a5 5 0 0 1 4 8 h-26 a4 4 0 0 1 0 -4 Z"/><path class="cloud c2" d="M240 22 a5 5 0 0 1 7 -5 a7 7 0 0 1 12 2 a4 4 0 0 1 3 7 h-22 a3 3 0 0 1 0 -4 Z"/></g>
+ <rect class="soil" x="0" y="50" width="440" height="100"/>
+ <rect class="soil2" x="0" y="96" width="440" height="54"/><path class="strata" d="M0 64 C80 58 160 70 240 64 S380 58 440 64 M0 134 C90 128 170 140 260 134 S390 128 440 134"/>
+ <rect class="grass" x="0" y="46" width="440" height="8" rx="0"/><path class="tufts" d="M70 47 l3 -6 l2 6 l3 -5 l2 5 M140 47 l2 -5 l3 5 l2 -6 l2 6 M200 47 l3 -6 l2 6 M262 47 l2 -5 l3 5 l3 -6 l2 6 M330 47 l3 -5 l2 5 M368 47 l2 -6 l3 6"/>
+ <g class="mac"><path class="lid" d="M24 46 L27 26 a2.5 2.5 0 0 1 2.5 -2 H55 a2.5 2.5 0 0 1 2.5 2 L60 46 Z"/><path class="screen" d="M28.5 43 L30.6 27.5 H54.4 L56.5 43 Z"/><rect class="base" x="16" y="45.5" width="52" height="4" rx="2"/></g>
+ <g class="gw"><path class="arc a1" d="M397 18 a12 12 0 0 1 16 0"/><path class="arc a2" d="M392.5 13.5 a18 18 0 0 1 25 0"/><rect class="unit" x="386" y="24" width="38" height="11" rx="3"/><rect class="unit" x="386" y="37" width="38" height="11" rx="3"/><circle class="led l1" cx="392" cy="29.5" r="1.7"/><circle class="led l2" cx="392" cy="42.5" r="1.7"/><rect class="vent" x="399" y="28.5" width="19" height="2" rx="1"/><rect class="vent" x="399" y="41.5" width="19" height="2" rx="1"/></g>
+   <defs><clipPath id="tk-dig"><rect class="digclip" x="28" y="40" width="388" height="90"/></clipPath></defs>
+ <g class="pebbles"><ellipse cx="96" cy="62" rx="3" ry="2"/><ellipse cx="182" cy="128" rx="4" ry="2.5"/><ellipse cx="236" cy="60" rx="2.5" ry="1.8"/><ellipse cx="318" cy="132" rx="3.5" ry="2.2"/><ellipse cx="372" cy="64" rx="2.8" ry="2"/><ellipse cx="128" cy="136" rx="2.6" ry="1.8"/><ellipse cx="268" cy="139" rx="3" ry="2"/></g>
+ <path class="roots" d="M120 54 c2 6 -2 9 1 14 M124 56 c4 3 6 2 9 6 M300 54 c-1 5 3 8 0 13 M302 57 c-4 3 -6 3 -8 7"/>
+ <path class="tunnel shaftL" d="M30 50 C29 60 31 72 30 84 L56 84 C55 72 57 60 55 50 Z"/>
+ <path class="mound" d="M18 51 C22 44 30 43 32 48 L54 48 C57 42 66 44 70 51 Z"/>
+ <ellipse class="tunnel face" cx="0" cy="94" rx="10" ry="20"/>
+ <g clip-path="url(#tk-dig)" class="dugwrap">
+  <path class="tunnel" d="M40 74 C80 70 120 76 160 72 S240 76 280 72 S360 75 400 72 Q414 73 414 88 L414 100 Q413 115 398 114 C360 117 320 112 280 115 S200 112 160 115 S80 112 44 115 Q28 114 28 100 L28 84 Q30 74 40 74 Z"/>
+  <path class="ceiling" d="M40 74 C80 70 120 76 160 72 S240 76 280 72 S360 75 400 72 Q412 73 413 82 C360 80 320 84 280 81 S200 84 160 81 S80 84 31 82 Q32 75 40 74 Z"/>
+  <path class="floor" d="M30 104 C80 102 120 106 160 103 S240 106 280 103 S360 105 413 103 L413 104 Q412 114 398 114 C360 117 320 112 280 115 S200 112 160 115 S80 112 44 115 Q30 114 30 104 Z"/>
+  <g class="props"><g transform="translate(96 0)"><rect x="0" y="77" width="3.2" height="35" rx="1"/><rect x="15" y="77" width="3.2" height="35" rx="1"/><rect x="-2.5" y="74" width="23" height="4.2" rx="1.5"/></g><g transform="translate(170 0)"><rect x="0" y="77" width="3.2" height="35" rx="1"/><rect x="15" y="77" width="3.2" height="35" rx="1"/><rect x="-2.5" y="74" width="23" height="4.2" rx="1.5"/></g><g transform="translate(300 0)"><rect x="0" y="77" width="3.2" height="35" rx="1"/><rect x="15" y="77" width="3.2" height="35" rx="1"/><rect x="-2.5" y="74" width="23" height="4.2" rx="1.5"/></g><g transform="translate(360 0)"><rect x="0" y="77" width="3.2" height="35" rx="1"/><rect x="15" y="77" width="3.2" height="35" rx="1"/><rect x="-2.5" y="74" width="23" height="4.2" rx="1.5"/></g></g>
+ </g>
+ <path class="tunnel shaftR" d="M389 50 C388 60 390 72 389 84 L415 84 C414 72 416 60 414 50 Z"/>
+ <g class="packets"><circle cx="60" cy="104" r="2.4"/><circle cx="60" cy="104" r="2.4"/><circle cx="60" cy="104" r="2.4"/></g>
+ <g class="rocks"><circle cx="300" cy="104" r="9"/><circle cx="314" cy="94" r="8"/><circle cx="312" cy="107" r="6.5"/><circle cx="296" cy="88" r="6"/><circle cx="322" cy="104" r="6"/></g>
+ <g class="door"><rect class="frame" x="243" y="84" width="30" height="28" rx="3" opacity="0"/><path d="M246 112 V88 a12 12 0 0 1 24 0 V112 Z"/><circle class="hole" cx="258" cy="99" r="2.2"/><rect class="hole" x="257" y="99" width="2" height="6"/></g>
+ <g class="dirt"><circle r="2"/><circle r="1.6"/><circle r="2.2"/><circle r="1.4"/></g>
+ <g class="mole">
+<g class="mole-body">
+ <circle class="glow" cx="19" cy="-29" r="10"/>
+ <path class="beam" d="M21 -29 L66 -42 L66 -13 Z"/>
+ <g class="pawL"><ellipse class="mitt back" cx="13" cy="-5" rx="5" ry="4"/></g>
+ <ellipse class="foot" cx="-10" cy="-1" rx="5" ry="2.4"/><ellipse class="foot" cx="2" cy="-1" rx="4.5" ry="2.3"/>
+ <path class="fur3" d="M-19 -9 C-19 -22 -6 -29 6 -28 C17 -27 23 -20 23 -12 C23 -4 16 -1 4 -1 L-11 -1 C-16 -1 -19 -4 -19 -9 Z"/>
+ <path class="muzzle" d="M14 -18 C21 -20 28 -16 28 -12 C28 -8 21 -7 15 -9 C12 -11 12 -16 14 -18 Z"/>
+ <circle class="nose" cx="28" cy="-13" r="2"/>
+ <circle class="cheek" cx="13" cy="-11" r="2.2"/>
+ <g class="eyes"><circle cx="14.5" cy="-17.5" r="1.4"/><circle class="shine" cx="15" cy="-18" r=".45"/></g>
+ <path class="daze" d="M13 -19 l3 3 m0 -3 l-3 3"/>
+ <path class="helmet" d="M1 -26 C1 -37 20 -38 21 -27 Z"/>
+ <rect class="brim" x="-1" y="-28" width="25" height="3.2" rx="1.6"/>
+ <circle class="lamp" cx="19" cy="-30" r="2.8"/>
+ <g class="pawR"><ellipse class="mitt" cx="22" cy="-4" rx="5.5" ry="4.3"/></g>
+ <g class="key"><circle cx="31" cy="-4" r="2.6"/><rect x="33" y="-4.8" width="7" height="1.8" rx=".9"/><rect x="37.4" y="-4.8" width="1.6" height="3.4"/></g>
+ <g class="stars"><path d="M10 -45 l1.2 2.6 2.8.3 -2.1 1.9.6 2.8 -2.5 -1.4 -2.5 1.4.6 -2.8 -2.1 -1.9 2.8 -.3z"/></g>
+ <g class="rays"><path d="M19 -39 v-6 M26 -36 l4 -4 M12 -36 l-4 -4 M29 -30 h6 M9 -30 h-6"/></g>
+</g></g>
+</svg>
+<div class="titles"><h1 id="profile"></h1><p class="sub" id="sub"></p></div>
+<ol class="steps" id="steps"></ol>
+<p id="note" class="fine slot"></p>
+<div class="foot"><span id="elapsed" class="expires"></span><div class="buttons" id="buttons"></div></div>
+</div>
+<script src="common.js"></script>
+<script src="status.js"></script>
+</body>
+</html>

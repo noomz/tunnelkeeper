@@ -26,18 +26,41 @@ enum Ev {
     Close(PromptId),
 }
 
+/// Status windows and "Connecting" notes (T55), kept apart from `Ev` so the older tests keep
+/// their exact event order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Side {
+    Connecting(String),
+    Status(String),
+    CloseStatus(String),
+}
+
 #[derive(Clone)]
 struct FakeUi {
     ev: mpsc::UnboundedSender<Ev>,
     link: Arc<Mutex<Option<Link>>>,
+    side: Arc<Mutex<Vec<Side>>>,
 }
 
 impl Ui for FakeUi {
-    fn render(&self, link: &Link, _: Option<&Mirror>) {
+    fn render(&self, link: &Link, _: Option<&Mirror>, _: &BTreeSet<TunnelId>) {
         *self.link.lock().unwrap() = Some(link.clone());
     }
     fn notify(&self, n: Note) {
+        if let Note::Connecting(p) = n {
+            self.side.lock().unwrap().push(Side::Connecting(p));
+            return;
+        }
         let _ = self.ev.send(Ev::Note(n));
+    }
+    fn show_status(&self, profile: &str) {
+        self.side.lock().unwrap().push(Side::Status(profile.into()));
+    }
+    fn close_status(&self, profile: &str) {
+        self.side
+            .lock()
+            .unwrap()
+            .push(Side::CloseStatus(profile.into()));
     }
     fn show_prompt(&self, id: &PromptId) {
         let _ = self.ev.send(Ev::Show(id.clone()));
@@ -134,6 +157,7 @@ struct Rig {
     tx: mpsc::UnboundedSender<Cmd>,
     ev: mpsc::UnboundedReceiver<Ev>,
     link: Arc<Mutex<Option<Link>>>,
+    side: Arc<Mutex<Vec<Side>>>,
     store: MemStore,
 }
 
@@ -148,9 +172,11 @@ impl Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let s = store.clone();
         let stores: Stores = Arc::new(move || Some(Box::new(s.clone()) as Box<dyn Store>));
+        let side = Arc::new(Mutex::new(Vec::new()));
         let ui = FakeUi {
             ev: ev_tx,
             link: link.clone(),
+            side: side.clone(),
         };
         tokio::spawn(Agent::new(path, ui, stores, tx.clone()).run(rx));
         Self {
@@ -159,6 +185,7 @@ impl Rig {
             tx,
             ev,
             link,
+            side,
             store,
         }
     }
@@ -391,12 +418,31 @@ async fn prompt_answered_elsewhere_closes_and_saves_nothing() {
     assert_eq!(rig.items_after(300).await, 0);
 }
 
+/// T55: a refused `connect` shows in its status window (reason + Try again), not as a separate
+/// notification; with the window already closed it falls back to one.
 #[tokio::test]
-async fn refused_connect_is_notified() {
+async fn refused_connect_shows_in_the_window() {
     let mut rig = Rig::new();
     let mut d = Peer::accept(&rig.listener, snap()).await;
     rig.tx.send(Cmd::Connect("corp".into())).unwrap();
     let r = d.request().await;
+    d.send(DaemonMsg::Reply(Reply::err(
+        Some(r.id),
+        ApiError::new(ErrorCode::FullTunnelActive),
+    )))
+    .await;
+    let v = stage_reaches(&rig, crate::status::Stage::FailRoute).await;
+    assert!(v.note_error && !v.note.is_empty(), "{v:?}");
+    assert!(
+        v.buttons
+            .iter()
+            .any(|b| b.action == crate::status::Action::Retry)
+    );
+    assert_eq!(rig.items_after(300).await, 0, "no extra notification");
+
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    let r = d.request().await;
+    rig.tx.send(Cmd::StatusClosed("corp".into())).unwrap();
     d.send(DaemonMsg::Reply(Reply::err(
         Some(r.id),
         ApiError::new(ErrorCode::FullTunnelActive),
@@ -429,6 +475,7 @@ async fn unreachable_daemon_shows_down() {
     let ui = FakeUi {
         ev,
         link: link.clone(),
+        side: Arc::default(),
     };
     let stores: Stores = Arc::new(|| None);
     tokio::spawn(Agent::new(dir.path().join("none.sock"), ui, stores, tx.clone()).run(rx));
@@ -508,4 +555,135 @@ async fn saml_prompt_without_server_uses_the_form() {
             e => panic!("{e:?}"),
         }
     }
+}
+
+// ---- T55: status windows ----
+
+impl Rig {
+    async fn status(&self, profile: &str) -> Option<crate::status::View> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::StatusView(profile.into(), tx)).unwrap();
+        tokio::time::timeout(WAIT, rx)
+            .await
+            .expect("no view")
+            .ok()
+            .flatten()
+    }
+
+    fn side(&self) -> Vec<Side> {
+        self.side.lock().unwrap().clone()
+    }
+}
+
+/// Waits until the status view of `corp` reaches `stage`.
+async fn stage_reaches(rig: &Rig, stage: crate::status::Stage) -> crate::status::View {
+    for _ in 0..200 {
+        if let Some(v) = rig.status("corp").await
+            && v.stage == stage
+        {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "status never reached {stage:?}: {:?}",
+        rig.status("corp").await
+    );
+}
+
+/// T55: the user's own Connect opens the status window at once (before the reply) and posts
+/// "Connecting"; the window follows the stages, "Signing in" coming from the answered prompt.
+#[tokio::test]
+async fn own_connect_opens_status_window_through_every_stage() {
+    use crate::status::Stage;
+    let mut rig = Rig::new();
+    let mut peer = Peer::accept(
+        &rig.listener,
+        snapshot(vec![], vec![], vec![profile("corp", true)]),
+    )
+    .await;
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    let r = peer.request().await;
+    assert_eq!(
+        rig.side(),
+        [Side::Connecting("corp".into()), Side::Status("corp".into())]
+    );
+    peer.send(DaemonMsg::Reply(Reply {
+        tunnel: Some(TunnelId::new(1, 1)),
+        ..Reply::ok(r.id)
+    }))
+    .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    let id = rig
+        .raise(
+            &mut peer,
+            prompt(1, 1, Some(7), vec![field("password", true, false)]),
+        )
+        .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::NeedsInput)))
+        .await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    stage_reaches(&rig, Stage::Wait).await;
+    let sent = rig.submit(&id, &[("password", "pw")], false);
+    peer.accept_answer().await;
+    assert!(sent.await.unwrap().is_empty());
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    stage_reaches(&rig, Stage::Sign).await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Configuring)))
+        .await;
+    stage_reaches(&rig, Stage::Config).await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Up)))
+        .await;
+    let v = stage_reaches(&rig, Stage::Up).await;
+    assert_eq!(v.close_after_ms, Some(crate::status::CLOSE_AFTER_MS));
+}
+
+/// Cancel = `disconnect` of the Tunnel; the window closes.
+#[tokio::test]
+async fn cancel_disconnects_and_closes() {
+    let mut rig = Rig::new();
+    let mut peer = Peer::accept(
+        &rig.listener,
+        snapshot(vec![], vec![], vec![profile("corp", true)]),
+    )
+    .await;
+    rig.own_prompt(&mut peer, vec![field("password", true, false)])
+        .await;
+    rig.tx
+        .send(Cmd::StatusAction(
+            "corp".into(),
+            crate::status::Action::Cancel,
+        ))
+        .unwrap();
+    let r = peer.request().await;
+    assert_eq!(
+        r.command,
+        Command::Disconnect {
+            tunnel: TunnelId::new(1, 1)
+        }
+    );
+    peer.send(DaemonMsg::Reply(Reply::ok(r.id))).await;
+    assert!(rig.side().contains(&Side::CloseStatus("corp".into())));
+    assert!(rig.status("corp").await.is_none());
+}
+
+/// A connect from another Client (CLI) opens no window; the menu row can open one.
+#[tokio::test]
+async fn other_clients_connect_opens_no_window() {
+    let rig = Rig::new();
+    let mut peer = Peer::accept(
+        &rig.listener,
+        snapshot(vec![], vec![], vec![profile("corp", true)]),
+    )
+    .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    peer.quiet().await;
+    assert_eq!(rig.side(), []);
+    rig.tx.send(Cmd::Status("corp".into())).unwrap();
+    let v = stage_reaches(&rig, crate::status::Stage::Reach).await;
+    assert_eq!(v.close_after_ms, None);
+    assert_eq!(rig.side(), [Side::Status("corp".into())]);
 }
