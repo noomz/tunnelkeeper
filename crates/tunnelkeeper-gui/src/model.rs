@@ -236,6 +236,17 @@ pub enum Dot {
     Input,
 }
 
+/// The state as a text symbol, for menus that show no images (Linux AppIndicator).
+pub fn glyph(d: Dot) -> &'static str {
+    match d {
+        Dot::Off => "○",
+        Dot::Busy => "◐",
+        Dot::Up => "●",
+        Dot::Failed => "✕",
+        Dot::Input => "◉",
+    }
+}
+
 /// `start_at_login`: None = the OS cannot say; the row is left out. `answered`: Tunnels with a
 /// prompt this GUI saw answered (their `connecting` reads "Signing in").
 pub fn menu(
@@ -476,9 +487,7 @@ impl Note {
             Self::Connecting(_) => "A notification follows when it is up.".into(),
             Self::Up(_) => "Routes and DNS are in place.".into(),
             Self::Dropped(_) => "The Tunnel is gone.".into(),
-            Self::Reconnecting(_) => {
-                "The connection was lost; routes and DNS stay in place.".into()
-            }
+            Self::Reconnecting(_) => "Trying the Gateway again.".into(),
             Self::Failed(_, r) => format!("{}.", capitalise(reason_text(*r))),
             Self::Prompt(_, k) => {
                 format!("Waiting for: {}. Answer it from the menu.", prompt_name(*k))

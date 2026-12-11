@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tunnelkeeper_api::reach::{Os, hint, membership};
 use tunnelkeeper_api::wire::{
-    AnswerValues, Command, Event, FailReason, PromptId, PromptInfo, TunnelId, TunnelInfo,
-    TunnelState,
+    AnswerValues, Command, Event, FailReason, PromptId, PromptInfo, PromptOutcome, TunnelId,
+    TunnelInfo, TunnelState,
 };
 use tunnelkeeper_api::{Client, ClientError, ErrorCode, Mirror, Update};
 use tunnelkeeper_keychain::{Fill, Store, Vault};
@@ -506,7 +506,16 @@ impl<U: Ui> Agent<U> {
                 self.removed(&id);
             }
             Event::Prompt(p) => self.prompt(p, c.mirror()),
-            Event::PromptClosed { id, .. } => self.closed(&id),
+            Event::PromptClosed { id, outcome, .. } => {
+                // Answered by any Client (the CLI too): the Tunnel is "signing in" now.
+                if outcome == PromptOutcome::Answered
+                    && let Some(o) = self.open.get(&id)
+                {
+                    let (tunnel, profile) = (o.info.tunnel.clone(), o.profile.clone());
+                    self.mark_answered(tunnel, &profile);
+                }
+                self.closed(&id);
+            }
             Event::ProfilesChanged { .. } => {
                 if let Ok(r) = c.request(Command::ProfileList).await
                     && let Some(list) = r.profiles
@@ -772,14 +781,10 @@ impl<U: Ui> Agent<U> {
                 if let (Some(fill), Some(v)) = (o.fill.take(), self.vaults.get(&o.info.tunnel)) {
                     v.send(Job::Answered(fill, typed));
                 }
-                self.answered.insert(o.info.tunnel.clone());
-                if let Some(w) = self.status.get_mut(&o.profile)
-                    && w.tunnel.as_ref() == Some(&o.info.tunnel)
-                {
-                    w.watch.answered = true;
-                }
+                let (tunnel, profile) = (o.info.tunnel.clone(), o.profile.clone());
                 // Stays known until its `prompt_closed`, so it is not raised again.
                 o.show = false;
+                self.mark_answered(tunnel, &profile);
                 self.ui.close_prompt(id);
                 Vec::new()
             }
@@ -803,6 +808,15 @@ impl<U: Ui> Agent<U> {
             }
             Err(e) => vec![clean(&e.to_string())],
         }
+    }
+
+    fn mark_answered(&mut self, tunnel: TunnelId, profile: &str) {
+        if let Some(w) = self.status.get_mut(profile)
+            && w.tunnel.as_ref() == Some(&tunnel)
+        {
+            w.watch.answered = true;
+        }
+        self.answered.insert(tunnel);
     }
 
     fn closed(&mut self, id: &PromptId) {

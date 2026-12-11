@@ -687,3 +687,22 @@ async fn other_clients_connect_opens_no_window() {
     assert_eq!(v.close_after_ms, None);
     assert_eq!(rig.side(), [Side::Status("corp".into())]);
 }
+
+/// An answer from another Client (CLI) counts too: the Daemon reports the prompt closed as
+/// answered, and the window moves on to "signing in" (Linux run 2026-12-11).
+#[tokio::test]
+async fn answer_by_another_client_means_signing_in() {
+    let mut rig = Rig::new();
+    let mut peer = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own_prompt(&mut peer, password()).await;
+    assert_eq!(rig.ev().await, Ev::Show(id.clone()));
+    peer.event(Event::PromptClosed {
+        id,
+        outcome: PromptOutcome::Answered,
+        by: Some(99),
+    })
+    .await;
+    peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
+        .await;
+    stage_reaches(&rig, crate::status::Stage::Sign).await;
+}

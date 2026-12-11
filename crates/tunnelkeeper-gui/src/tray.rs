@@ -222,12 +222,21 @@ fn item(app: &AppHandle, row: &Row) -> tauri::Result<Box<dyn IsMenuItem<Wry>>> {
     Ok(match row {
         Row::Text(s) => Box::new(MenuItem::new(app, text(s), false, None::<&str>)?),
         Row::Item(s, c) => Box::new(MenuItem::with_id(app, c.id(), text(s), true, None::<&str>)?),
-        Row::Profile(s, d, c) => Box::new(IconMenuItem::with_id(
+        // macOS: a coloured dot image. Linux: AppIndicator's dbusmenu exports no picture for
+        // these items (muda draws them in a plain GTK item), so the state leads the label.
+        Row::Profile(s, d, c) if cfg!(target_os = "macos") => Box::new(IconMenuItem::with_id(
             app,
             c.as_ref().map_or_else(|| "none".into(), Click::id),
             text(s),
             c.is_some(),
             Some(dot_image(*d)),
+            None::<&str>,
+        )?),
+        Row::Profile(s, d, c) => Box::new(MenuItem::with_id(
+            app,
+            c.as_ref().map_or_else(|| "none".into(), Click::id),
+            text(&format!("{}  {s}", model::glyph(*d))),
+            c.is_some(),
             None::<&str>,
         )?),
         Row::Check(s, on, c) => Box::new(CheckMenuItem::with_id(
