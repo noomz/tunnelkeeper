@@ -115,8 +115,16 @@ function current() {
   return rows && rows.find((r) => r.name === selected);
 }
 
+let headFor = null;
+
 function drawHead() {
   const r = current();
+  const key = r ? r.name + "|" + r.dot : null;
+  if (key !== headFor) {
+    // A new Profile or a new state: an old Delete error no longer applies.
+    headFor = key;
+    $("pdelete-error").textContent = "";
+  }
   $("detail").hidden = !r;
   $("nodetail").hidden = !!r || !rows || rows.length === 0;
   if (!r) return;
@@ -133,6 +141,7 @@ function select(name) {
   selected = name;
   detail = null;
   hideConfirm();
+  $("pdet").scrollTop = 0;
   drawList();
   loadDetail();
 }
@@ -207,6 +216,7 @@ $("pdelete").addEventListener("click", () => {
   if (!selected || !detail) return;
   $("pconfirm-text").textContent = "Delete " + selected + "? Its Profile file is removed, and what is saved for it is removed from your keychain. This cannot be undone.";
   $("pconfirm").hidden = false;
+  $("pdelete-error").textContent = "";
   $("pdelete").disabled = true;
   $("pconfirm-yes").focus();
 });
@@ -222,7 +232,7 @@ $("pconfirm-yes").addEventListener("click", async () => {
   } catch (e) {
     $("pconfirm").hidden = true;
     $("pdelete").disabled = false;
-    $("pdelete-error").textContent = "Not deleted: " + e;
+    $("pdelete-error").textContent = "Not deleted. " + e;
   }
   $("pconfirm-yes").disabled = false;
   pollProfiles();
@@ -262,6 +272,8 @@ function showImported(file, v) {
     $("imp-yes").focus();
   }
   if (v.added.length) selected = v.added[0];
+  hideConfirm();
+  $("pdet").scrollTop = 0;
   pollProfiles();
 }
 

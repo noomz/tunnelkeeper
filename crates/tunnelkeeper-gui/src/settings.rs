@@ -547,8 +547,11 @@ pub fn prepare(bytes: &[u8], file_name: &str) -> Result<Prepared, String> {
             Ok(i) => out.ready.push(ready(i, &mut out.notes)),
             Err(rej) => {
                 out.notes.push(format!("{}: not imported:", rej.name));
-                out.notes
-                    .extend(rej.errors.iter().map(|e| format!("  {e}")));
+                out.notes.extend(
+                    rej.errors
+                        .iter()
+                        .map(|e| format!("  {}", e.to_string().replace('`', ""))),
+                );
             }
         }
     }
@@ -562,7 +565,11 @@ fn ready(i: Imported, notes: &mut Vec<String>) -> Ready {
         offers: list,
         notes: n,
     } = i;
-    notes.extend(n.into_iter().map(|x| format!("{name}: {x}")));
+    // Importer notes are CLI text: no Markdown code marks in a window.
+    notes.extend(
+        n.into_iter()
+            .map(|x| format!("{name}: {}", x.replace('`', ""))),
+    );
     let mut offers = Offers::new();
     for o in list {
         let field = match o.field {

@@ -172,7 +172,7 @@ const DOWN: &str = "The Daemon is not reachable.";
 fn profile_error(e: &ClientError) -> String {
     match e {
         ClientError::Api(a) => match a.code {
-            ErrorCode::ProfileBusy => "It is in use: disconnect it first.".into(),
+            ErrorCode::ProfileBusy => "It is in use. Disconnect it first.".into(),
             ErrorCode::ProfileConflict => {
                 "It changed since this window showed it, or one with this name exists.".into()
             }
@@ -185,7 +185,7 @@ fn profile_error(e: &ClientError) -> String {
                 .join("; "),
             _ => clean(&e.to_string()),
         },
-        ClientError::Disconnected => DOWN.into(),
+        ClientError::Disconnected | ClientError::Connect(_) => DOWN.into(),
         e => clean(&e.to_string()),
     }
 }
@@ -459,7 +459,10 @@ impl<U: Ui> Agent<U> {
             }
             Cmd::Prefs(p) => self.prefs = p,
             Cmd::Profiles(reply) => {
-                let _ = reply.send(Some(settings::profiles(c.mirror(), &self.answered)));
+                // The client reconnects on its own; its mirror is stale until then.
+                let rows =
+                    (self.link == Link::Up).then(|| settings::profiles(c.mirror(), &self.answered));
+                let _ = reply.send(rows);
             }
             Cmd::ProfileGet(name, reply) => {
                 let r = match c.request(Command::ProfileGet { name }).await {
