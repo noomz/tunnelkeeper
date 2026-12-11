@@ -87,7 +87,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Order (user 2026-12-10): T57 T53 T54 T58 T55 T56 T51 T45 T52 T42 T48 T44 T46. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
+Order (user 2026-12-10): T57 T53 T54 T58 T55 T56 T51 T45 T52 T42 T48 T44 T46 T59. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
 
 Done rows (48: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T43 T47 T49 T50 T53 T54 T57) → [spec/T.done.md](spec/T.done.md).
 
@@ -103,6 +103,7 @@ Done rows (48: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T55 | . | GUI connect feedback (§C.gui, user 2026-12-10): status window per Tunnel (stage, elapsed, result, Try again) + "Connecting to …" notification + stage text in menu row; mockups first; extend V39's window list with the status window (spec skill); macOS + Linux run | V39,V32,I.api |
 | T56 | . | GUI Profile details window (§C.gui, user 2026-12-10): read-only per-Profile settings in plain words (IPsec phase 1/2 like FortiClient Advanced), edit hint; mockups first; extend V39's window list (spec skill); macOS + Linux run | V39,I.profile,I.api |
 | T58 | ~ | OpenSSL 3.5.9 → 3.5.10 (T37 scan 2026-12-10: OSV lists 14 advisories vs `openssl-3.5.9`, published 2026-11-10..12-01, 9 with CVSS 3.1 High vectors, effect on our build unchecked; 0 vs `openssl-3.5.10`): `engines.lock` row (version, URL, sha256, `.asc` vs `engines/keys/openssl.gpg`) → `engines` workflow publishes new `engines-<hash>` → `packaging/engines-pin.sh` → patch release (next version) via §C.pkg Releases flow; needs Actions re-enabled; §C.pkg 7-day window already passed | V13,I.engine,I.pkg,I.ci |
+| T59 | . | L0 flake (cli): `ctrl_c_detaches_without_disconnect` exit `None` (killed by signal) not 130 (`crates/tunnelkeeper/tests/cli.rs:250`); hosted l0 ubuntu-24.04, pr run 48603830189 attempt 1, 2026-12-11; passed on attempt 2; `ctrl_c()` registers on first `select!` poll, before "connecting to" line → race not obvious; find cause, no retry/skip | V24,I.ci |
 
 ## §B — bugs
 
@@ -157,3 +158,5 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B45 | 2026-12-10 | IKEv1 XAuth rejected by re-ask (no explicit fail) → `engine_crashed`, not `auth_failed` | §C.arch,V40,T53 |
 | B46 | 2026-12-10 | openvpn ping-restart with new pushed `ifconfig` → tun reopen as `nobody` EPERM → Tunnel dies | §C.engine,V41,T54 |
 | B47 | 2026-12-10 | IKEv1 Quick Mode (PFS modp8192, 1260 B) split into IKE fragments → FortiGate never answers phase 2 | §C.arch,V42,T57 |
+| B48 | 2026-12-11 | CI `macos_package` hung in first `codesign`: `ci/l2/sign.sh` keychain auto-locks after 300 s, build runs longer before signing | §C.pkg,T58 |
+| B49 | 2026-12-11 | `ci/l1/run.sh` Engine build fallback stdout landed in `TK_L1_ENGINES` (289 KB) → `Argument list too long` | §C.test,T58 |
