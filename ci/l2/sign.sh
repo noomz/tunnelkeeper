@@ -31,6 +31,9 @@ ossl=/usr/bin/openssl
 security delete-keychain "$ring" 2>/dev/null || true
 security create-keychain -p kc "$ring"
 security unlock-keychain -p kc "$ring"
+# New keychains lock after 300 s idle; --run builds for longer than that before the first codesign,
+# which then waits for a password nobody can type (hung CI). No timeout, no lock on sleep.
+security set-keychain-settings "$ring"
 security import id.p12 -k "$ring" -P pw -T /usr/bin/codesign >/dev/null
 security set-key-partition-list -S apple-tool:,apple: -s -k kc "$ring" >/dev/null
 if [ "${TK_L2_KEYCHAIN_SEARCH:-}" = 1 ]; then

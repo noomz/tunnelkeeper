@@ -166,6 +166,7 @@ jobs:
   # sources and in the built bundle. Notarization runs where the Developer ID lives (T36 release).
   macos_package:
     runs-on: macos-26
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       # Throwaway runner: lets codesign find the self-signed identity.
