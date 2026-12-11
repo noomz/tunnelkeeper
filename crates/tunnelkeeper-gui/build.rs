@@ -9,6 +9,8 @@ fn main() {
         "move_confirm",
         "move_quit",
         "result_view",
+        "status_view",
+        "status_action",
         "about_view",
         "about_site",
         "close_window",

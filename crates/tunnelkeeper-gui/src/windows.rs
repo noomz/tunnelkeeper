@@ -11,6 +11,7 @@ use tunnelkeeper_api::wire::PromptId;
 
 use crate::agent::Cmd;
 use crate::form::{Submitted, View};
+use crate::status;
 use crate::{saml, saml_window};
 
 pub struct Windows {
@@ -20,6 +21,8 @@ pub struct Windows {
     forgets: Mutex<BTreeMap<String, String>>,
     /// Result windows (T33): label → (title, text), for when a notification cannot be posted.
     results: Mutex<BTreeMap<String, (String, String)>>,
+    /// Status windows (T55): label → Profile.
+    statuses: Mutex<BTreeMap<String, String>>,
 }
 
 impl Windows {
@@ -29,6 +32,7 @@ impl Windows {
             prompts: Mutex::default(),
             forgets: Mutex::default(),
             results: Mutex::default(),
+            statuses: Mutex::default(),
         }
     }
 }
@@ -47,6 +51,7 @@ fn width(page: &str) -> f64 {
     match page {
         "prompt.html" => 440.0,
         "result.html" => 400.0,
+        "status.html" => 440.0,
         _ => 420.0,
     }
 }
@@ -214,6 +219,77 @@ pub fn closed(app: &AppHandle, label: &str) {
     lock(&st.prompts).remove(label);
     lock(&st.forgets).remove(label);
     lock(&st.results).remove(label);
+    if let Some(profile) = lock(&st.statuses).remove(label) {
+        let _ = st.tx.send(Cmd::StatusClosed(profile));
+    }
+}
+
+/// The status window of a Profile (T55): one per Profile; a second call raises it.
+pub fn open_status(app: &AppHandle, profile: &str) {
+    let st = app.state::<Windows>();
+    let mut map = lock(&st.statuses);
+    let existing = map
+        .iter()
+        .find(|(_, p)| *p == profile)
+        .map(|(l, _)| l.clone());
+    if let Some(w) = existing.as_ref().and_then(|l| app.get_webview_window(l)) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if let Some(l) = existing {
+        map.remove(&l);
+    }
+    let l = label("status");
+    map.insert(l.clone(), profile.to_owned());
+    drop(map);
+    open(app, l, "status.html");
+}
+
+pub fn close_status(app: &AppHandle, profile: &str) {
+    let st = app.state::<Windows>();
+    let labels: Vec<String> = {
+        let mut map = lock(&st.statuses);
+        let l: Vec<String> = map
+            .iter()
+            .filter(|(_, p)| *p == profile)
+            .map(|(l, _)| l.clone())
+            .collect();
+        for x in &l {
+            map.remove(x);
+        }
+        l
+    };
+    for l in labels {
+        if let Some(w) = app.get_webview_window(&l) {
+            let _ = w.destroy();
+        }
+    }
+}
+
+fn status_of(w: &WebviewWindow, st: &Windows) -> Option<String> {
+    lock(&st.statuses).get(w.label()).cloned()
+}
+
+/// What the status page draws; None = nothing left (the page closes its window).
+#[tauri::command]
+pub async fn status_view(
+    window: WebviewWindow,
+    st: State<'_, Windows>,
+) -> Result<Option<status::View>, ()> {
+    let Some(profile) = status_of(&window, &st) else {
+        return Ok(None);
+    };
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::StatusView(profile, tx));
+    Ok(rx.await.ok().flatten())
+}
+
+#[tauri::command]
+pub fn status_action(window: WebviewWindow, st: State<'_, Windows>, action: status::Action) {
+    if let Some(profile) = status_of(&window, &st) {
+        let _ = st.tx.send(Cmd::StatusAction(profile, action));
+    }
 }
 
 /// About (T50, §C.lic non-affiliation note): one window; a second click brings it forward.
@@ -406,7 +482,7 @@ mod tests {
         assert!(super::label("saml").starts_with("saml-"));
     }
 
-    /// Only the prompt, forget, move, result and about windows get commands, and only their own; no
+    /// Only the prompt, forget, move, result, status and about windows get commands, and only their own; no
     /// core or plugin permission.
     #[test]
     fn commands_are_granted_to_own_windows_only() {
@@ -434,6 +510,10 @@ mod tests {
             (
                 r#"["result-*"]"#.to_owned(),
                 r#"["allow-result-view","allow-close-window","allow-fit-window"]"#.to_owned(),
+            ),
+            (
+                r#"["status-*"]"#.to_owned(),
+                r#"["allow-status-view","allow-status-action","allow-close-window","allow-fit-window"]"#.to_owned(),
             ),
             (
                 r#"["about-*"]"#.to_owned(),

@@ -157,6 +157,9 @@ pub fn icon(link: &Link, m: Option<&Mirror>) -> Icon {
 pub enum Click {
     Connect(String),
     Disconnect(TunnelId),
+    /// The status window of a Profile's Tunnel (T55).
+    Status(String),
+    DisconnectAll,
     Prompt(String),
     Forget(String),
     StartAtLogin,
@@ -174,6 +177,8 @@ impl Click {
         match self {
             Self::Connect(p) => format!("connect:{p}"),
             Self::Disconnect(t) => format!("disconnect:{}", t.0),
+            Self::Status(p) => format!("status:{p}"),
+            Self::DisconnectAll => "disconnect-all".into(),
             Self::Prompt(p) => format!("prompt:{p}"),
             Self::Forget(p) => format!("forget:{p}"),
             Self::StartAtLogin => "login".into(),
@@ -195,12 +200,14 @@ impl Click {
             "register" => return Some(Self::Register),
             "login-items" => return Some(Self::OpenLoginItems),
             "install-cli" => return Some(Self::InstallCli),
+            "disconnect-all" => return Some(Self::DisconnectAll),
             _ => {}
         }
         let (kind, arg) = id.split_once(':')?;
         Some(match kind {
             "connect" => Self::Connect(arg.into()),
             "disconnect" => Self::Disconnect(TunnelId(arg.into())),
+            "status" => Self::Status(arg.into()),
             "prompt" => Self::Prompt(arg.into()),
             "forget" => Self::Forget(arg.into()),
             _ => return None,
@@ -211,22 +218,36 @@ impl Click {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Text(String),
+    /// A Profile (or prompt) row: state dot + text; None = not clickable (T55).
+    Profile(String, Dot, Option<Click>),
     Item(String, Click),
     Check(String, bool, Click),
     Sub(String, Vec<Row>),
     Separator,
 }
 
-/// `start_at_login`: None = the OS cannot say; the row is left out.
+/// The state dot of a menu row (T55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dot {
+    Off,
+    Busy,
+    Up,
+    Failed,
+    Input,
+}
+
+/// `start_at_login`: None = the OS cannot say; the row is left out. `answered`: Tunnels with a
+/// prompt this GUI saw answered (their `connecting` reads "Signing in").
 pub fn menu(
     link: &Link,
     m: Option<&Mirror>,
     start_at_login: Option<bool>,
     extras: &Extras,
+    answered: &BTreeSet<TunnelId>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     match (link, m) {
-        (Link::Up, Some(m)) => rows.extend(live_rows(m)),
+        (Link::Up, Some(m)) => rows.extend(live_rows(m, answered)),
         (Link::Down(hint), _) => {
             rows.push(Row::Text("Daemon not reachable".into()));
             rows.extend(
@@ -256,18 +277,21 @@ pub fn menu(
     rows
 }
 
-fn live_rows(m: &Mirror) -> Vec<Row> {
-    let mut rows: Vec<Row> = m
+fn live_rows(m: &Mirror, answered: &BTreeSet<TunnelId>) -> Vec<Row> {
+    let mut rows = vec![Row::Text(header(m)), Row::Separator];
+    let prompts: Vec<Row> = m
         .prompts()
         .map(|p| {
             let profile = profile_of(m, &p.tunnel);
-            Row::Item(
+            Row::Profile(
                 format!("Answer: {profile} ({})…", prompt_name(p.kind)),
-                Click::Prompt(p.id.0.clone()),
+                Dot::Input,
+                Some(Click::Prompt(p.id.0.clone())),
             )
         })
         .collect();
-    if !rows.is_empty() {
+    if !prompts.is_empty() {
+        rows.extend(prompts);
         rows.push(Row::Separator);
     }
     let mut names: BTreeSet<&str> = m.profiles().iter().map(|p| p.name.as_str()).collect();
@@ -276,75 +300,119 @@ fn live_rows(m: &Mirror) -> Vec<Row> {
     if names.is_empty() {
         rows.push(Row::Text("No Profiles".into()));
     }
-    for name in names {
-        let meta = m.profiles().iter().find(|p| p.name == name);
-        let tunnel = m.tunnels().find(|t| t.profile == name);
-        rows.push(profile_row(name, meta, tunnel));
+    for name in &names {
+        let meta = m.profiles().iter().find(|p| p.name == *name);
+        let tunnel = m.tunnels().find(|t| t.profile == *name);
+        rows.push(profile_row(name, meta, tunnel, answered));
+    }
+    if m.tunnels()
+        .any(|t| matches!(t.state, TunnelState::Up | TunnelState::Reauth))
+    {
+        rows.push(Row::Separator);
+        rows.push(Row::Item("Disconnect All".into(), Click::DisconnectAll));
+    }
+    // Until the Settings window (T60) takes it over.
+    let forget: Vec<Row> = m
+        .profiles()
+        .iter()
+        .map(|p| Row::Item(p.name.clone(), Click::Forget(p.name.clone())))
+        .collect();
+    if !forget.is_empty() {
+        rows.push(Row::Separator);
+        rows.push(Row::Sub("Forget Saved Credentials".into(), forget));
     }
     rows
 }
 
-fn profile_row(name: &str, meta: Option<&ProfileMeta>, t: Option<&TunnelInfo>) -> Row {
+/// "Tunnelkeeper · 1 connected · 1 connecting".
+fn header(m: &Mirror) -> String {
+    use TunnelState as S;
+    let count = |f: fn(S) -> bool| m.tunnels().filter(|t| f(t.state)).count();
+    let up = count(|s| matches!(s, S::Up | S::Reauth));
+    let busy = count(|s| {
+        matches!(
+            s,
+            S::Connecting | S::NeedsInput | S::Configuring | S::Reconnecting
+        )
+    });
+    let failed = count(|s| s == S::Failed);
+    let mut parts = vec!["Tunnelkeeper".to_owned()];
+    for (n, what) in [(up, "connected"), (busy, "connecting"), (failed, "failed")] {
+        if n > 0 {
+            parts.push(format!("{n} {what}"));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Click: off → connect; any Tunnel → its status window, which holds the other actions.
+fn profile_row(
+    name: &str,
+    meta: Option<&ProfileMeta>,
+    t: Option<&TunnelInfo>,
+    answered: &BTreeSet<TunnelId>,
+) -> Row {
     let valid = meta.is_some_and(|p| p.valid);
-    let state = match t {
-        Some(t) => state_text(t),
-        None if meta.is_some() && !valid => "invalid Profile".into(),
-        None => "off".into(),
+    let Some(t) = t else {
+        return if meta.is_some() && !valid {
+            Row::Profile(format!("{name} · invalid Profile"), Dot::Off, None)
+        } else {
+            Row::Profile(name.into(), Dot::Off, Some(Click::Connect(name.into())))
+        };
     };
-    let mut sub = Vec::new();
-    match t {
-        Some(t) if t.state == TunnelState::Failed => {
-            if valid {
-                sub.push(Row::Item("Connect".into(), Click::Connect(name.into())));
-            }
-            sub.push(Row::Item("Dismiss".into(), Click::Disconnect(t.id.clone())));
-        }
-        Some(t) if t.state == TunnelState::Disconnecting => {}
-        Some(t) => sub.push(Row::Item(
-            "Disconnect".into(),
-            Click::Disconnect(t.id.clone()),
-        )),
-        None if valid => sub.push(Row::Item("Connect".into(), Click::Connect(name.into()))),
-        None => {}
+    let mut text = format!("{name} · {}", state_text(t, answered.contains(&t.id)));
+    if t.warnings.contains(&Warning::DnsUnused) {
+        text.push_str(" · Gateway DNS not used");
     }
-    if let Some(t) = t {
-        if t.profile_outdated {
-            sub.push(Row::Text("Profile changed since connect".into()));
-        }
-        if t.warnings.contains(&Warning::DnsUnused) {
-            sub.push(Row::Text("Gateway DNS not used".into()));
-        }
+    if t.profile_outdated {
+        text.push_str(" · Profile changed since connect");
     }
-    sub.push(Row::Item(
-        "Forget saved credentials…".into(),
-        Click::Forget(name.into()),
-    ));
-    Row::Sub(format!("{name}: {state}"), sub)
+    let click = (t.state != TunnelState::Disconnecting).then(|| Click::Status(name.into()));
+    Row::Profile(text, dot(t.state), click)
 }
 
-fn state_text(t: &TunnelInfo) -> String {
+fn dot(s: TunnelState) -> Dot {
+    use TunnelState as S;
+    match s {
+        S::Up | S::Reauth => Dot::Up,
+        S::NeedsInput => Dot::Input,
+        S::Failed => Dot::Failed,
+        S::Connecting | S::Configuring | S::Reconnecting | S::Disconnecting => Dot::Busy,
+    }
+}
+
+/// Menu words for a Tunnel's state; the same stages as the status window.
+fn state_text(t: &TunnelInfo, answered: bool) -> String {
     match t.state {
-        TunnelState::Connecting => "connecting".into(),
-        TunnelState::NeedsInput => "needs input".into(),
-        TunnelState::Configuring => "configuring".into(),
-        TunnelState::Up => "up".into(),
-        TunnelState::Reauth => "re-authenticating".into(),
+        TunnelState::Connecting if answered => "Signing in…".into(),
+        TunnelState::Connecting => "Reaching the Gateway…".into(),
+        TunnelState::NeedsInput => "Waiting for you".into(),
+        TunnelState::Configuring => "Setting up routes and DNS…".into(),
+        TunnelState::Up => "Connected".into(),
+        TunnelState::Reauth => "Signing in again…".into(),
         TunnelState::Reconnecting => match t.attempt {
-            Some(n) => format!("reconnecting (attempt {n})"),
-            None => "reconnecting".into(),
+            Some(n) => format!("Reconnecting (attempt {n})…"),
+            None => "Reconnecting…".into(),
         },
-        TunnelState::Disconnecting => "disconnecting".into(),
-        TunnelState::Failed => format!("failed: {}", reason_text(t.reason)),
+        TunnelState::Disconnecting => "Disconnecting…".into(),
+        TunnelState::Failed => capitalise(reason_text(t.reason)),
     }
 }
 
-fn reason_text(r: Option<FailReason>) -> &'static str {
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+pub fn reason_text(r: Option<FailReason>) -> &'static str {
     match r {
-        Some(FailReason::AuthFailed) => "login refused",
-        Some(FailReason::AuthNeeded) => "login not answered in time",
-        Some(FailReason::EngineCrashed) => "Engine stopped",
+        Some(FailReason::AuthFailed) => "wrong username or password",
+        Some(FailReason::AuthNeeded) => "the sign-in was not answered in time",
+        Some(FailReason::EngineCrashed) => "the VPN program stopped unexpectedly",
         Some(FailReason::UnsupportedInput) => "the Gateway asked for something unsupported",
-        Some(FailReason::RouteOverlap) => "routes overlap another Tunnel",
+        Some(FailReason::RouteOverlap) => "routes overlap a Tunnel that is already up",
         Some(FailReason::RoutesOutsidePolicy) => "routes outside the negotiated policy",
         Some(FailReason::ReconnectExhausted) => "could not reconnect",
         None => "unknown",
@@ -373,6 +441,8 @@ pub fn profile_of(m: &Mirror, id: &TunnelId) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
+    /// This GUI's Connect click (T55).
+    Connecting(String),
     Up(String),
     /// A Tunnel that was up is gone without this GUI asking for it.
     Dropped(String),
@@ -389,10 +459,11 @@ pub enum Note {
 impl Note {
     pub fn title(&self) -> String {
         match self {
-            Self::Up(p) => format!("{p}: up"),
-            Self::Dropped(p) => format!("{p}: dropped"),
-            Self::Reconnecting(p) => format!("{p}: reconnecting"),
-            Self::Failed(p, _) => format!("{p}: failed"),
+            Self::Connecting(p) => format!("Connecting to {p}…"),
+            Self::Up(p) => format!("{p} is connected"),
+            Self::Dropped(p) => format!("{p} dropped"),
+            Self::Reconnecting(p) => format!("{p} is reconnecting"),
+            Self::Failed(p, _) => format!("{p} could not connect"),
             Self::Prompt(p, _) => format!("{p}: needs input"),
             Self::Refused(p, _) => format!("{p}: not done"),
             Self::Done(p, _) => format!("{p}: done"),
@@ -402,14 +473,104 @@ impl Note {
     /// Fixed words only: never a value, and never text the Gateway chose.
     pub fn body(&self) -> String {
         match self {
-            Self::Up(_) => "The Tunnel is up.".into(),
+            Self::Connecting(_) => "A notification follows when it is up.".into(),
+            Self::Up(_) => "Routes and DNS are in place.".into(),
             Self::Dropped(_) => "The Tunnel is gone.".into(),
-            Self::Reconnecting(_) => "The connection was lost; reconnecting.".into(),
-            Self::Failed(_, r) => format!("Reason: {}.", reason_text(*r)),
+            Self::Reconnecting(_) => {
+                "The connection was lost; routes and DNS stay in place.".into()
+            }
+            Self::Failed(_, r) => format!("{}.", capitalise(reason_text(*r))),
             Self::Prompt(_, k) => {
                 format!("Waiting for: {}. Answer it from the menu.", prompt_name(*k))
             }
             Self::Refused(_, why) | Self::Done(_, why) => why.clone(),
+        }
+    }
+}
+
+/// How a notification looks: picture and, on Linux, urgency (T55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteKind {
+    Plain,
+    Progress,
+    Success,
+    Failure,
+}
+
+/// A notification button; the id comes back on click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteAction {
+    /// The Profile's status window.
+    Show,
+    /// A new `connect`: only ever a click (V3).
+    Retry,
+}
+
+impl NoteAction {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::Retry => "retry",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "show" => Some(Self::Show),
+            "retry" => Some(Self::Retry),
+            _ => None,
+        }
+    }
+}
+
+impl Note {
+    pub fn kind(&self) -> NoteKind {
+        match self {
+            Self::Connecting(_) | Self::Reconnecting(_) => NoteKind::Progress,
+            Self::Up(_) => NoteKind::Success,
+            Self::Failed(..) | Self::Dropped(_) => NoteKind::Failure,
+            Self::Prompt(..) | Self::Refused(..) | Self::Done(..) => NoteKind::Plain,
+        }
+    }
+
+    /// Fixed words only (V6).
+    pub fn subtitle(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Connecting(_) => "Reaching the Gateway",
+            Self::Failed(_, r) => match r {
+                Some(FailReason::AuthFailed) => "Sign-in refused",
+                Some(FailReason::AuthNeeded) => "Sign-in timed out",
+                Some(FailReason::EngineCrashed) => "VPN program stopped",
+                Some(FailReason::UnsupportedInput) => "Unsupported sign-in",
+                Some(FailReason::RouteOverlap | FailReason::RoutesOutsidePolicy) => {
+                    "Routes refused"
+                }
+                Some(FailReason::ReconnectExhausted) => "Connection lost",
+                None => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// The Profile the note is about, for its buttons.
+    pub fn profile(&self) -> &str {
+        match self {
+            Self::Connecting(p)
+            | Self::Up(p)
+            | Self::Dropped(p)
+            | Self::Reconnecting(p)
+            | Self::Failed(p, _)
+            | Self::Prompt(p, _)
+            | Self::Refused(p, _)
+            | Self::Done(p, _) => p,
+        }
+    }
+
+    pub fn actions(&self) -> &'static [(NoteAction, &'static str)] {
+        match self {
+            Self::Connecting(_) | Self::Reconnecting(_) => &[(NoteAction::Show, "Show progress")],
+            Self::Failed(..) => &[(NoteAction::Retry, "Try again"), (NoteAction::Show, "Show")],
+            _ => &[],
         }
     }
 }
@@ -587,383 +748,4 @@ pub mod fixture {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::fixture::*;
-    use super::*;
-    use TunnelState as S;
-
-    fn mirror(t: Vec<TunnelInfo>, p: Vec<PromptInfo>) -> Mirror {
-        Mirror::new(snapshot(
-            t,
-            p,
-            vec![profile("corp", true), profile("bad", false)],
-        ))
-    }
-
-    fn sub<'a>(rows: &'a [Row], start: &str) -> &'a [Row] {
-        rows.iter()
-            .find_map(|r| match r {
-                Row::Sub(l, s) if l.starts_with(start) => Some(s.as_slice()),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no {start} in {rows:?}"))
-    }
-
-    fn has(rows: &[Row], c: &Click) -> bool {
-        rows.iter().any(|r| matches!(r, Row::Item(_, k) if k == c))
-    }
-
-    #[test]
-    fn icon_precedence() {
-        let i = |t, p| icon(&Link::Up, Some(&mirror(t, p)));
-        let up = || tunnel(1, "corp", S::Up);
-        assert_eq!(i(vec![], vec![]), Icon::Idle);
-        assert_eq!(i(vec![tunnel(1, "corp", S::Failed)], vec![]), Icon::Idle);
-        assert_eq!(i(vec![up()], vec![]), Icon::Up);
-        for s in [S::Connecting, S::Configuring, S::Reauth, S::Reconnecting] {
-            assert_eq!(i(vec![up(), tunnel(2, "b", s)], vec![]), Icon::Connecting);
-        }
-        let needs = vec![
-            up(),
-            tunnel(2, "b", S::NeedsInput),
-            tunnel(3, "c", S::Connecting),
-        ];
-        assert_eq!(i(needs, vec![]), Icon::NeedsInput);
-        // The prompt event comes before its Tunnel's needs_input.
-        let p = prompt(1, 1, None, vec![field("password", true, false)]);
-        assert_eq!(i(vec![up()], vec![p]), Icon::NeedsInput);
-        let m = mirror(vec![up()], vec![]);
-        assert_eq!(icon(&Link::Down(None), Some(&m)), Icon::Idle);
-    }
-
-    #[test]
-    fn menu_rows_per_state() {
-        let corp = |t: Option<TunnelInfo>| {
-            let rows = menu(
-                &Link::Up,
-                Some(&mirror(t.into_iter().collect(), vec![])),
-                Some(true),
-                &Extras::default(),
-            );
-            sub(&rows, "corp: ").to_vec()
-        };
-        let connect = Click::Connect("corp".into());
-        let disconnect = Click::Disconnect(TunnelId::new(1, 1));
-        assert!(has(&corp(None), &connect));
-        for s in [
-            S::Connecting,
-            S::NeedsInput,
-            S::Configuring,
-            S::Up,
-            S::Reauth,
-            S::Reconnecting,
-        ] {
-            let rows = corp(Some(tunnel(1, "corp", s)));
-            assert!(has(&rows, &disconnect) && !has(&rows, &connect), "{s:?}");
-        }
-        let rows = corp(Some(tunnel(1, "corp", S::Failed)));
-        assert!(has(&rows, &disconnect) && has(&rows, &connect));
-        let rows = corp(Some(tunnel(1, "corp", S::Disconnecting)));
-        assert!(!has(&rows, &disconnect) && !has(&rows, &connect));
-        assert!(has(&rows, &Click::Forget("corp".into())));
-
-        let rows = menu(
-            &Link::Up,
-            Some(&mirror(vec![], vec![])),
-            None,
-            &Extras::default(),
-        );
-        assert!(!has(
-            sub(&rows, "bad: invalid"),
-            &Click::Connect("bad".into())
-        ));
-        // A Tunnel whose Profile was deleted can still be disconnected.
-        let rows = menu(
-            &Link::Up,
-            Some(&mirror(vec![tunnel(1, "gone", S::Up)], vec![])),
-            None,
-            &Extras::default(),
-        );
-        assert!(has(sub(&rows, "gone: up"), &disconnect));
-    }
-
-    /// T50 (§C.lic): the way to the non-affiliation note is in the menu whatever the Daemon's state,
-    /// just above Quit.
-    #[test]
-    fn menu_has_about_in_every_state() {
-        let live = mirror(vec![], vec![]);
-        let states: [(Link, Option<&Mirror>); 4] = [
-            (Link::Up, Some(&live)),
-            (Link::Up, None),
-            (Link::Down(None), None),
-            (Link::NoDaemon, None),
-        ];
-        for (link, m) in states {
-            let rows = menu(&link, m, None, &Extras::default());
-            let n = rows.len();
-            assert_eq!(
-                rows[n - 2..],
-                [
-                    Row::Item("About Tunnelkeeper".into(), Click::About),
-                    Row::Item("Quit Tunnelkeeper".into(), Click::Quit),
-                ],
-                "{link:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn menu_shows_prompts_and_warnings() {
-        let mut t = tunnel(1, "corp", S::NeedsInput);
-        t.warnings.push(Warning::DnsUnused);
-        t.profile_outdated = true;
-        let p = prompt(4, 1, Some(99), vec![]);
-        let rows = menu(
-            &Link::Up,
-            Some(&mirror(vec![t], vec![p])),
-            None,
-            &Extras::default(),
-        );
-        assert!(has(&rows, &Click::Prompt("p1.4".into())));
-        let texts = sub(&rows, "corp: needs input")
-            .iter()
-            .filter(|r| matches!(r, Row::Text(_)));
-        assert_eq!(texts.count(), 2);
-    }
-
-    #[test]
-    fn unreachable_daemon_menu() {
-        let hint =
-            Some("You are not in the group. Run:\n  sudo usermod -aG tunnelkeeper al".into());
-        let rows = menu(
-            &Link::Down(hint),
-            Some(&mirror(vec![], vec![])),
-            None,
-            &Extras::default(),
-        );
-        assert_eq!(rows[0], Row::Text("Daemon not reachable".into()));
-        assert_eq!(
-            rows[2],
-            Row::Text("sudo usermod -aG tunnelkeeper al".into())
-        );
-        assert!(!rows.iter().any(|r| matches!(r, Row::Sub(..))));
-        assert!(has(&rows, &Click::Quit));
-    }
-
-    fn facts(service: Service) -> Facts {
-        Facts {
-            in_applications: true,
-            registered_here: true,
-            service,
-            register_error: None,
-        }
-    }
-
-    /// V28: health is the socket alone. A live socket shows Profiles whatever
-    /// `SMAppService` says; a dead one shows the guide even when macOS says Enabled.
-    #[test]
-    fn health_by_socket() {
-        let m = mirror(vec![], vec![]);
-        for service in [Service::Absent, Service::RequiresApproval, Service::Unknown] {
-            let extras = Extras {
-                setup: Some(guide(&facts(service))),
-                install_cli: true,
-            };
-            let rows = menu(&Link::Up, Some(&m), None, &extras);
-            assert!(
-                !rows.contains(&Row::Text("Daemon not running".into())),
-                "{service:?}"
-            );
-            assert!(
-                matches!(rows[0], Row::Sub(..)),
-                "{service:?}: Profiles shown"
-            );
-            assert!(!has(&rows, &Click::Register) && !has(&rows, &Click::OpenLoginItems));
-        }
-        let extras = Extras {
-            setup: Some(guide(&facts(Service::Enabled))),
-            install_cli: false,
-        };
-        let rows = menu(&Link::NoDaemon, None, None, &extras);
-        assert_eq!(rows[0], Row::Text("Daemon not running".into()));
-        assert!(has(&rows, &Click::Register), "Enabled + no socket → repair");
-    }
-
-    #[test]
-    fn setup_guide_steps() {
-        let f = |g: &dyn Fn(&mut Facts)| {
-            let mut f = facts(Service::Absent);
-            g(&mut f);
-            guide(&f)
-        };
-        assert_eq!(f(&|f| f.in_applications = false), Setup::Move);
-        // Move wins over everything: register only from /Applications.
-        assert_eq!(
-            f(&|f| {
-                f.in_applications = false;
-                f.service = Service::RequiresApproval;
-            }),
-            Setup::Move
-        );
-        assert_eq!(f(&|_| {}), Setup::Register);
-        assert_eq!(
-            f(&|f| f.service = Service::RequiresApproval),
-            Setup::Approve
-        );
-        assert_eq!(
-            f(&|f| f.register_error = Some((1, "Operation not permitted".into()))),
-            Setup::Approve
-        );
-        assert_eq!(
-            f(&|f| f.register_error = Some((22, "bad".into()))),
-            Setup::Failed("bad".into())
-        );
-        // Registered from another path (bundle moved): register again.
-        assert_eq!(
-            f(&|f| {
-                f.service = Service::Enabled;
-                f.registered_here = false;
-            }),
-            Setup::Register
-        );
-        assert_eq!(f(&|f| f.service = Service::Enabled), Setup::Repair);
-        assert_eq!(f(&|f| f.service = Service::Unknown), Setup::Repair);
-    }
-
-    #[test]
-    fn setup_rows_per_step() {
-        let rows = |s: Setup| {
-            menu(
-                &Link::NoDaemon,
-                None,
-                None,
-                &Extras {
-                    setup: Some(s),
-                    install_cli: true,
-                },
-            )
-        };
-        assert!(has(&rows(Setup::Move), &Click::MoveToApplications));
-        assert!(has(&rows(Setup::Approve), &Click::OpenLoginItems));
-        assert!(has(&rows(Setup::Register), &Click::Register));
-        assert!(has(&rows(Setup::Failed("x".into())), &Click::Register));
-        assert!(has(&rows(Setup::Move), &Click::InstallCli));
-        // Linux: no guide, no CLI item.
-        let linux = menu(&Link::Down(None), None, Some(true), &Extras::default());
-        assert!(!has(&linux, &Click::InstallCli) && !has(&linux, &Click::Register));
-    }
-
-    #[test]
-    fn click_ids_round_trip() {
-        for c in [
-            Click::Connect("a-b".into()),
-            Click::Disconnect(TunnelId::new(3, 4)),
-            Click::Prompt("p1.2".into()),
-            Click::Forget("x".into()),
-            Click::StartAtLogin,
-            Click::About,
-            Click::Quit,
-            Click::MoveToApplications,
-            Click::Register,
-            Click::OpenLoginItems,
-            Click::InstallCli,
-        ] {
-            assert_eq!(Click::parse(&c.id()), Some(c));
-        }
-        assert_eq!(Click::parse("nope:x"), None);
-    }
-
-    #[test]
-    fn notifications_on_transitions() {
-        let mut tr = Tracker::default();
-        let mut go = |s| tr.tunnel(&tunnel(1, "corp", s));
-        assert_eq!(go(S::Connecting), None);
-        assert_eq!(go(S::NeedsInput), None);
-        assert_eq!(go(S::Configuring), None);
-        assert_eq!(go(S::Up), Some(Note::Up("corp".into())));
-        assert_eq!(go(S::Up), None);
-        // A re-auth is not a new "up", with or without a prompt in between.
-        assert_eq!(go(S::Reauth), None);
-        assert_eq!(go(S::NeedsInput), None);
-        assert_eq!(go(S::Up), None);
-        // One notification per outage, then "up" again.
-        assert_eq!(go(S::Reconnecting), Some(Note::Reconnecting("corp".into())));
-        assert_eq!(go(S::NeedsInput), None);
-        assert_eq!(go(S::Reconnecting), None);
-        assert_eq!(go(S::Up), Some(Note::Up("corp".into())));
-        assert_eq!(go(S::Failed), Some(Note::Failed("corp".into(), None)));
-        assert_eq!(go(S::Failed), None);
-        assert_eq!(tr.removed(&TunnelId::new(1, 1)), None);
-    }
-
-    #[test]
-    fn dropped_only_when_not_asked() {
-        let id = TunnelId::new(1, 1);
-        let up = tunnel(1, "corp", S::Up);
-        let mut tr = Tracker::default();
-        tr.tunnel(&up);
-        tr.tunnel(&tunnel(1, "corp", S::Disconnecting));
-        assert_eq!(tr.removed(&id), Some(Note::Dropped("corp".into())));
-        tr.tunnel(&up);
-        tr.asked(&id);
-        assert_eq!(tr.removed(&id), None);
-        // Never up: cancelling a connect is not a drop.
-        tr.tunnel(&tunnel(1, "corp", S::Connecting));
-        assert_eq!(tr.removed(&id), None);
-    }
-
-    #[test]
-    fn attach_is_silent_resync_is_not() {
-        let mut tr = Tracker::default();
-        tr.attach(&mirror(
-            vec![tunnel(1, "corp", S::Up), tunnel(2, "b", S::Failed)],
-            vec![],
-        ));
-        let same = mirror(
-            vec![tunnel(1, "corp", S::Up), tunnel(2, "b", S::Failed)],
-            vec![],
-        );
-        assert_eq!(tr.resync(&same), vec![]);
-        // Daemon restarted: the Tunnel is gone.
-        assert_eq!(
-            tr.resync(&mirror(vec![], vec![])),
-            vec![Note::Dropped("corp".into())]
-        );
-    }
-
-    #[test]
-    fn focus_for_own_and_midlife_prompts_only() {
-        let own = prompt(1, 1, Some(7), vec![]);
-        let cli = prompt(2, 2, Some(99), vec![]);
-        let m = mirror(
-            vec![
-                tunnel(1, "corp", S::Connecting),
-                tunnel(2, "b", S::Connecting),
-            ],
-            vec![own.clone(), cli.clone()],
-        );
-        let mut tr = Tracker::default();
-        tr.attach(&m);
-        assert!(tr.takes_focus(&m, &own));
-        assert!(
-            !tr.takes_focus(&m, &cli),
-            "a CLI login is never interrupted"
-        );
-        tr.tunnel(&tunnel(2, "b", S::Up));
-        tr.tunnel(&tunnel(2, "b", S::NeedsInput));
-        assert!(tr.takes_focus(&m, &cli), "mid-life prompt");
-        // No history after a GUI start.
-        let mut fresh = Tracker::default();
-        fresh.attach(&mirror(
-            vec![tunnel(2, "b", S::NeedsInput)],
-            vec![cli.clone()],
-        ));
-        assert!(!fresh.takes_focus(&m, &cli));
-    }
-
-    #[test]
-    fn gateway_text_is_cleaned() {
-        assert_eq!(clean("a\u{202e}b\n\u{1b}c"), "abc");
-        assert_eq!(clean(&"x".repeat(999)).len(), 300);
-    }
-}
+mod tests;

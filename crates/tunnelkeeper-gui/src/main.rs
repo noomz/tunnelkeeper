@@ -17,6 +17,7 @@ mod model;
 mod probe;
 mod saml;
 mod saml_window;
+mod status;
 mod tray;
 mod windows;
 
@@ -92,6 +93,8 @@ fn main() {
             windows::move_confirm,
             windows::move_quit,
             windows::result_view,
+            windows::status_view,
+            windows::status_action,
             windows::about_view,
             windows::about_site,
             windows::close_window,
