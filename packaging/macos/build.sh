@@ -25,6 +25,11 @@
 #   TK_PYTHON          Python >= 3.11 for dmgbuild (default python3).
 #   TK_DMGBUILD_CACHE  venv cache for dmgbuild (default ~/.cache/tunnelkeeper-dmgbuild), one venv per
 #                      packaging/macos/dmg/requirements.txt hash.
+#   TK_SPARKLE_CACHE   Sparkle tarball cache (default ~/.cache/tunnelkeeper-sparkle), checked against the
+#                      version + sha256 pinned in packaging/macos/sparkle-fetch.sh on every run (T62).
+#   TK_SPARKLE_ACCOUNT login keychain account of the Sparkle EdDSA key that signs the appcast (T63).
+#                      Required with TK_NOTARY_PROFILE: its public key must be SUPublicEDKey in
+#                      crates/tunnelkeeper-gui/macos/Info.plist, else no release could ever be signed.
 # Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64[-dev].dmg
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -52,6 +57,9 @@ sign() { codesign -f -s "$TK_SIGN_IDENTITY" ${kc[@]+"${kc[@]}"} "$ts" "$@"; }
 
 # shellcheck source=packaging/engines-fetch.sh
 . "$repo/packaging/engines-fetch.sh"
+# shellcheck source=packaging/macos/sparkle-fetch.sh
+. "$repo/packaging/macos/sparkle-fetch.sh"
+src_plist=$repo/crates/tunnelkeeper-gui/macos/Info.plist
 # Release bundle engines-<hash>, tarball pinned in packaging/engines.sha256, then its SHA256SUMS
 # (engines-fetch.sh). TK_ENGINES (dev only) is already the Engines dir.
 engines() {
@@ -76,7 +84,8 @@ leaf() { # sha256 of the leaf certificate codesign recorded on $1
 minos_check() {
   local app=$1 min f v
   min=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
-  for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+  for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/* "$fwb/Sparkle" "$fwb/Autoupdate" \
+    "$fwb/Updater.app/Contents/MacOS/Updater"; do
     v=$(vtool -show-build "$f" | awk '$1=="minos"{print $2; exit}')
     [ -n "$v" ] || die "no minos in $f"
     [ "$(printf '%s\n%s\n' "$v" "$min" | sort -V | tail -1)" = "$min" ] \
@@ -131,6 +140,17 @@ notarize() { # <file> <what>
 
 eng=$(engines)
 for n in "${engines_names[@]}"; do [ -f "$eng/$n" ] || die "no Engine $eng/$n"; done
+sp=$(sparkle_dir) || exit 1 # no errexit inside $(sparkle_dir)
+trap 'rm -rf "$sp"' EXIT
+
+# A notarized build is a release: the release box must hold the private key for the shipped public key.
+if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
+  : "${TK_SPARKLE_ACCOUNT:?set TK_SPARKLE_ACCOUNT (Sparkle key account in the login keychain) for a notarized build}"
+  want_key=$(plutil -extract SUPublicEDKey raw -o - "$src_plist")
+  got_key=$("$sp/bin/generate_keys" --account "$TK_SPARKLE_ACCOUNT" -p) \
+    || die "no Sparkle key for TK_SPARKLE_ACCOUNT in the login keychain"
+  [ "$got_key" = "$want_key" ] || die "Sparkle key of TK_SPARKLE_ACCOUNT is not SUPublicEDKey in $src_plist"
+fi
 
 log "build (B1: plain cargo build, then tauri bundle only)"
 # tauri build exports MACOSX_DEPLOYMENT_TARGET; with Xcode 27.2 ld any value >= 15.0 breaks proc-macro
@@ -150,6 +170,13 @@ ditto "$built" "$app"
 log "Engines → Contents/Helpers"
 mkdir -p "$app/Contents/Helpers"
 for n in "${engines_names[@]}"; do install -m 0755 "$eng/$n" "$app/Contents/Helpers/$n"; done
+
+log "Sparkle $sparkle_version → Contents/Frameworks (XPC services dropped: the app is not sandboxed)"
+fw=$app/Contents/Frameworks/Sparkle.framework
+fwb=$fw/Versions/B
+mkdir -p "$app/Contents/Frameworks"
+ditto "$sp/Sparkle.framework" "$fw"
+rm -rf "$fwb/XPCServices" "$fw/XPCServices"
 # Strict signing refuses Finder info / resource forks; downloaded copies carry extended attributes.
 xattr -cr "$app"
 
@@ -158,12 +185,18 @@ for n in "${engines_names[@]}"; do
   sign --options runtime -i "space.noomz.tunnelkeeper.engine.$n" "$app/Contents/Helpers/$n"
 done
 sign --options runtime -i space.noomz.tunnelkeeper.cli "$app/Contents/MacOS/tunnelkeeper"
+# Sparkle's documented order; its own signatures (and Autoupdate's entitlement) are replaced.
+sign --options runtime "$fwb/Autoupdate"
+sign --options runtime "$fwb/Updater.app"
+sign --options runtime "$fw"
 sign --options runtime "$app"
 
 log "verify"
 codesign --verify --strict --verbose=2 "$app"
 want=$(leaf "$app")
-for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+[ "$(ls "$app/Contents/Frameworks")" = Sparkle.framework ] || die "Contents/Frameworks holds more than Sparkle.framework"
+[ -z "$(find "$fw" -name '*.xpc' -o -name XPCServices)" ] || die "Sparkle XPC services left in $fw"
+for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/* "$fw" "$fwb/Autoupdate" "$fwb/Updater.app"; do
   codesign --verify --strict "$f"
   [ "$(leaf "$f")" = "$want" ] || die "${f#"$app"/}: leaf certificate differs from the app's (V12)"
   [ -z "$(codesign -d --entitlements - --xml "$f" 2>/dev/null)" ] || die "${f#"$app"/} has entitlements"
@@ -173,6 +206,11 @@ done
 minos_check "$app"
 "$repo/ci/binary_link_check.sh" "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"
 "$repo/ci/identifier_freeze_check.sh" "$app"
+# Updater settings come from the tracked plist (dmg-check.sh compares feed + key again at release).
+for k in SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUAllowsAutomaticUpdates; do
+  [ "$(plutil -extract "$k" raw -o - "$app/Contents/Info.plist" 2>/dev/null)" = "$(plutil -extract "$k" raw -o - "$src_plist")" ] \
+    || die "Info.plist $k differs from $src_plist"
+done
 
 if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
   zip=$out/notarize-app.zip

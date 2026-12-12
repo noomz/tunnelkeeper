@@ -4,5 +4,13 @@
 <dict>
 	<key>LSUIElement</key>
 	<true/>
+	<key>SUFeedURL</key>
+	<string>https://noomz.github.io/tunnelkeeper/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>U+OLeiMWoBP7JzdnKT0BC5yWjkxG9zxgfcfuCEdFwgM=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
 </dict>
 </plist>

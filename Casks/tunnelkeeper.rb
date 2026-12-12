@@ -15,6 +15,8 @@ cask "tunnelkeeper" do
     strategy :github_latest
   end
 
+  # Sparkle updates the app in place (Settings › Updates); brew upgrade skips it unless --greedy.
+  auto_updates true
   depends_on arch: :arm64
   depends_on macos: :tahoe
 
