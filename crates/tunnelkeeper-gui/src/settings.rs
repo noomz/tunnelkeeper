@@ -28,6 +28,8 @@ pub struct Prefs {
     pub notify_connected: bool,
     /// Could not connect, dropped, reconnecting.
     pub notify_problems: bool,
+    /// Linux: tell when a newer release is out (T61; checks GitHub at most once a day).
+    pub new_version: bool,
 }
 
 impl Default for Prefs {
@@ -37,6 +39,7 @@ impl Default for Prefs {
             notify_connecting: true,
             notify_connected: true,
             notify_problems: true,
+            new_version: true,
         }
     }
 }
@@ -66,6 +69,7 @@ impl Prefs {
             "notify_connecting" => &mut self.notify_connecting,
             "notify_connected" => &mut self.notify_connected,
             "notify_problems" => &mut self.notify_problems,
+            "new_version" => &mut self.new_version,
             _ => return false,
         };
         *slot = on;
@@ -80,7 +84,7 @@ impl Prefs {
             Note::Up(_) => self.notify_connected,
             Note::Failed(..) => self.notify_problems || own_failure,
             Note::Dropped(_) | Note::Reconnecting(_) => self.notify_problems,
-            Note::Prompt(..) | Note::Refused(..) | Note::Done(..) => true,
+            Note::Prompt(..) | Note::Refused(..) | Note::Done(..) | Note::Release(..) => true,
         }
     }
 }

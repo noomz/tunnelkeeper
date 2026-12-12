@@ -30,6 +30,8 @@ pub struct Windows {
     /// The one imported Profile whose file held credentials, until the user answers
     /// "Connect now to save them?".
     imported: Mutex<Option<(String, Offers)>>,
+    /// The Settings section the next window opens at (T61: Updates, on a found update).
+    section: Mutex<Option<&'static str>>,
 }
 
 impl Windows {
@@ -47,8 +49,24 @@ impl Windows {
             prefs: Mutex::new(prefs),
             data_dir,
             imported: Mutex::default(),
+            section: Mutex::default(),
         }
     }
+}
+
+/// The Settings switches now (T61: the release check reads them).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn prefs(app: &AppHandle) -> Prefs {
+    *lock(&app.state::<Windows>().prefs)
+}
+
+pub fn data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.state::<Windows>().data_dir.clone()
+}
+
+/// A command for the task.
+pub fn send(app: &AppHandle, cmd: Cmd) {
+    let _ = app.state::<Windows>().tx.send(cmd);
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -336,6 +354,22 @@ pub fn open_about(app: &AppHandle) {
     }
 }
 
+/// Settings at one section (T61: Updates); an open window switches to it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn open_settings_at(app: &AppHandle, section: &'static str) {
+    let open_now = app
+        .webview_windows()
+        .into_iter()
+        .find(|(l, _)| l.starts_with("settings-"));
+    if let Some((_, w)) = open_now {
+        reveal(&w);
+        let _ = w.eval(format!("show({section:?})"));
+    } else {
+        *lock(&app.state::<Windows>().section) = Some(section);
+        open_as(app, label("settings"), "settings.html", Some(SETTINGS_SIZE));
+    }
+}
+
 /// Settings (T60): one window; a second click brings it forward.
 pub fn open_settings(app: &AppHandle) {
     let open_now = app
@@ -358,6 +392,8 @@ pub struct SettingsView {
     start_at_login: Option<bool>,
     /// macOS: the state in words, and whether Install… may run.
     cli: Option<(String, bool)>,
+    /// The section to show first, once (T61).
+    section: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -380,6 +416,7 @@ pub async fn settings_view(app: AppHandle, st: State<'_, Windows>) -> Result<Set
         prefs: *lock(&st.prefs),
         start_at_login: login,
         cli,
+        section: lock(&st.section).take(),
     })
 }
 
@@ -785,7 +822,7 @@ mod tests {
             ),
             (
                 r#"["settings-*"]"#.to_owned(),
-                r#"["allow-settings-view","allow-settings-set","allow-settings-profiles","allow-profile-view","allow-profile-action","allow-profile-forget","allow-profile-delete","allow-profile-import","allow-import-connect","allow-cli-install","allow-about-view","allow-about-site","allow-close-window"]"#.to_owned(),
+                r#"["allow-settings-view","allow-settings-set","allow-settings-profiles","allow-profile-view","allow-profile-action","allow-profile-forget","allow-profile-delete","allow-profile-import","allow-import-connect","allow-updates-view","allow-updates-set","allow-updates-check","allow-updates-install","allow-updates-later","allow-cli-install","allow-about-view","allow-about-site","allow-close-window"]"#.to_owned(),
             ),
         ]);
         assert_eq!(got, want);

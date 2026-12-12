@@ -6,6 +6,7 @@
 <nav class="side" id="side">
 <a href="#" data-sec="general" class="on"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg><span>General</span></a>
 <a href="#" data-sec="profiles"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M6 8h8M6 11.5h5"/></svg><span>Profiles</span></a>
+<a href="#" data-sec="updates"><svg viewBox="0 0 20 20"><path d="M16 10a6 6 0 1 1-2-4.5"/><path d="M14.5 2.8v3.4h-3.4"/></svg><span>Updates</span></a>
 <a href="#" data-sec="cli" class="mac-only" hidden><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="M6 8.5l2.5 2-2.5 2M10.5 12.5h3.5"/></svg><span>Command-line tool</span></a>
 <a href="#" data-sec="about"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6.4v.2"/></svg><span>About</span></a>
 </nav>
@@ -52,6 +53,24 @@
 <div class="btnrow" id="imp-done-row"><button type="button" class="primary" id="imp-done">Done</button></div>
 </div>
 <p class="fine pad" id="nodetail" hidden></p>
+</div>
+</main>
+
+<main id="updates" class="sec" hidden>
+<h2>Updates</h2>
+<div class="card"><img id="up-badge" src="badge-ok.png" alt=""><div><b id="up-title"></b><p class="fine" id="up-sub"></p></div><button type="button" id="up-check" hidden>Check Now</button></div>
+<div class="notes2b" id="up-notes-box" hidden><b>What's new</b><ul id="up-notes"></ul></div>
+<p class="callout warn" id="up-warn"></p>
+<p class="callout error" id="up-error"></p>
+<div class="btnrow" id="up-ask" hidden><button type="button" id="up-later">Later</button><button type="button" class="primary" id="up-install">Install and Relaunch</button></div>
+<div id="up-mac" hidden>
+<div class="group"><label class="row"><span>Check for updates automatically</span><input type="checkbox" class="sw" id="up-auto"></label></div>
+<p class="fine">Updates are signed and install only when you approve them. Installing restarts the Daemon, so connected Tunnels go down and come back after the update.</p>
+</div>
+<div id="up-linux" hidden>
+<p id="up-lead"></p><p class="url" id="up-cmd"></p>
+<div class="group"><label class="row"><span>Tell me when a new version is out</span><input type="checkbox" class="sw" data-key="new_version"></label></div>
+<p class="fine">While this is on, Tunnelkeeper asks GitHub for the latest release at most once a day.</p>
 </div>
 </main>
 

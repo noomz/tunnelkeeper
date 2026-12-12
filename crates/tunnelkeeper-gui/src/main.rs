@@ -20,6 +20,7 @@ mod saml_window;
 mod settings;
 mod status;
 mod tray;
+mod updates;
 mod windows;
 
 use std::path::PathBuf;
@@ -65,6 +66,13 @@ fn main() {
                 .as_deref()
                 .map(settings::Prefs::load)
                 .unwrap_or_default();
+            // The Profiles that were up before an update (T61): connected once the Daemon answers.
+            let reconnect = data_dir.as_deref().map(updates::take).unwrap_or_default();
+            if !reconnect.is_empty() {
+                let _ = tx.send(agent::Cmd::ReconnectAfter(reconnect));
+            }
+            let socket = std::env::var_os(SOCKET_ENV)
+                .map_or_else(|| PathBuf::from(SOCKET_PATH), PathBuf::from);
             app.manage(windows::Windows::new(tx.clone(), data_dir, prefs));
             if let Ok(dir) = app.path().app_data_dir()
                 && let Err(e) = autostart::first_run(&dir)
@@ -83,9 +91,11 @@ fn main() {
                 }
                 app.manage(lc);
             }
+            #[cfg(target_os = "macos")]
+            updates::app::start(app.handle(), socket.clone());
+            #[cfg(target_os = "linux")]
+            updates::linux::spawn(app.handle().clone());
             tray::build(app.handle(), tx.clone())?;
-            let socket = std::env::var_os(SOCKET_ENV)
-                .map_or_else(|| PathBuf::from(SOCKET_PATH), PathBuf::from);
             let ui = tray::TauriUi(app.handle().clone());
             let agent = agent::Agent::new(socket, ui, Arc::new(tunnelkeeper_keychain::store), tx)
                 .with_prefs(prefs);
@@ -116,6 +126,11 @@ fn main() {
             windows::about_site,
             windows::close_window,
             windows::fit_window,
+            updates::app::updates_view,
+            updates::app::updates_set,
+            updates::app::updates_check,
+            updates::app::updates_install,
+            updates::app::updates_later,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -128,9 +143,10 @@ fn main() {
             #[cfg(target_os = "macos")]
             RunEvent::Ready => tray::ask_notifications(),
             // A menubar app outlives its last window; only Quit ends it.
+            // …and an update Sparkle installs (T61).
             RunEvent::ExitRequested {
                 code: None, api, ..
-            } => api.prevent_exit(),
+            } if !updates::app::exiting() => api.prevent_exit(),
             _ => {}
         });
 }

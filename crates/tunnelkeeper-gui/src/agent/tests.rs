@@ -726,6 +726,7 @@ fn all_off() -> Prefs {
         notify_connecting: false,
         notify_connected: false,
         notify_problems: false,
+        new_version: false,
     }
 }
 
@@ -1082,4 +1083,61 @@ async fn connect_refusal_in_plain_words() {
         }
         e => panic!("expected a refusal note, got {e:?}"),
     }
+}
+
+// ---- updates (T61) ----
+
+async fn attached(rig: &Rig) {
+    for _ in 0..200 {
+        if *rig.link.lock().unwrap() == Some(Link::Up) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never attached");
+}
+
+/// The Profiles up before an update connect when the Daemon answers, once: a later attach
+/// connects nothing.
+#[tokio::test]
+async fn reconnect_after_update_connects_once() {
+    let rig = Rig::new();
+    rig.tx
+        .send(Cmd::ReconnectAfter(vec!["corp".into()]))
+        .unwrap();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let r = d.request().await;
+    assert_eq!(
+        r.command,
+        Command::Connect {
+            profile: "corp".into()
+        }
+    );
+    d.send(DaemonMsg::Reply(Reply {
+        tunnel: Some(TunnelId::new(1, 1)),
+        ..Reply::ok(r.id)
+    }))
+    .await;
+    d.quiet().await;
+    drop(d);
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    d.quiet().await;
+}
+
+/// The update warning and the reconnect record name live Tunnels only (not failed, not
+/// leaving), each Profile once.
+#[tokio::test]
+async fn live_profiles_are_the_live_tunnels() {
+    let rig = Rig::new();
+    let ts = vec![
+        tunnel(1, "corp", TunnelState::Up),
+        tunnel(2, "home", TunnelState::Failed),
+        tunnel(3, "lab", TunnelState::Disconnecting),
+        tunnel(4, "alpha", TunnelState::Connecting),
+    ];
+    let _d = Peer::accept(&rig.listener, snapshot(ts, vec![], vec![])).await;
+    attached(&rig).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    rig.tx.send(Cmd::LiveProfiles(tx)).unwrap();
+    assert_eq!(rx.await.unwrap(), ["alpha", "corp"]);
 }

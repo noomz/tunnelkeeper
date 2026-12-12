@@ -289,6 +289,34 @@ mod mac {
         m.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Before an update (T61): unregister the Daemon and wait until its socket refuses, as
+    /// `tunnelkeeper uninstall` does. The Daemon tears every Tunnel down as it stops (V38), and
+    /// the bundle is never swapped under it (B12). Err: what to tell the user.
+    pub fn stop_daemon(socket: &Path) -> Result<(), String> {
+        use std::io::ErrorKind;
+        use std::time::{Duration, Instant};
+        /// Twice the Daemon's 10 s teardown deadline.
+        const BOUND: Duration = Duration::from_secs(20);
+        const POLL: Duration = Duration::from_millis(200);
+        if !matches!(sm::status(DAEMON), Status::NotRegistered | Status::NotFound) {
+            sm::unregister(DAEMON)
+                .map_err(|e| format!("Could not stop the Tunnelkeeper Daemon ({e})."))?;
+        }
+        let start = Instant::now();
+        loop {
+            match std::os::unix::net::UnixStream::connect(socket) {
+                Ok(_) if start.elapsed() < BOUND => std::thread::sleep(POLL),
+                Ok(_) => return Err("The Tunnelkeeper Daemon did not stop in time.".into()),
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(format!("Could not check that the Daemon stopped ({e}).")),
+            }
+        }
+    }
+
     /// Runs commands as this user; first failure stops.
     fn run(cmds: &[Vec<String>]) -> Result<(), String> {
         for c in cmds {
