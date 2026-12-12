@@ -116,6 +116,11 @@ function current() {
 }
 
 let headFor = null;
+// The state key a Connect / Disconnect click was made in: the button waits for a new state
+// (the list polls every second), at most ACT_WAIT_MS (a refusal leaves the state as it was).
+let actedFor = null;
+let actTimer = null;
+const ACT_WAIT_MS = 3000;
 
 function drawHead() {
   const r = current();
@@ -124,6 +129,7 @@ function drawHead() {
     // A new Profile or a new state: an old Delete error no longer applies.
     headFor = key;
     $("pdelete-error").textContent = "";
+    actedFor = null;
   }
   $("detail").hidden = !r;
   $("nodetail").hidden = !!r || !rows || rows.length === 0;
@@ -133,6 +139,7 @@ function drawHead() {
   $("pstate").className = "sub" + (r.dot === "up" ? " ok" : r.dot === "failed" ? " bad" : "");
   $("paction").hidden = !r.action;
   if (r.action) $("paction").textContent = r.action === "connect" ? "Connect" : "Disconnect";
+  $("paction").disabled = actedFor === key;
   $("pedit").textContent = "tunnelkeeper profile edit " + r.name;
 }
 
@@ -183,7 +190,7 @@ function drawDetail() {
   $("pgroups").replaceChildren(...detail.groups.map(group));
   const s = detail.saved;
   if ("Err" in s) {
-    $("psaved").replaceChildren(el("span", "stale", "Keychain not readable: " + s.Err));
+    $("psaved").replaceChildren(el("span", "stale", s.Err));
     $("pforget").disabled = true;
   } else if (s.Ok.length === 0) {
     $("psaved").textContent = "Nothing saved";
@@ -200,7 +207,18 @@ function drawDetail() {
 
 $("paction").addEventListener("click", () => {
   const r = current();
-  if (r && r.action) invoke("profile_action", { name: r.name, action: r.action }).catch(() => {});
+  if (!r || !r.action || actedFor === headFor) return;
+  actedFor = headFor;
+  $("paction").disabled = true;
+  clearTimeout(actTimer);
+  actTimer = setTimeout(() => {
+    actedFor = null;
+    drawHead();
+  }, ACT_WAIT_MS);
+  invoke("profile_action", { name: r.name, action: r.action }).catch(() => {
+    actedFor = null;
+    drawHead();
+  });
 });
 $("pforget").addEventListener("click", () => {
   if (selected) invoke("profile_forget", { name: selected }).catch(() => {});
