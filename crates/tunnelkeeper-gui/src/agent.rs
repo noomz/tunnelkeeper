@@ -177,17 +177,56 @@ fn profile_error(e: &ClientError) -> String {
                 "It changed since this window showed it, or one with this name exists.".into()
             }
             ErrorCode::NoSuchProfile => "There is no such Profile any more.".into(),
-            ErrorCode::ProfileInvalid if !a.errors.is_empty() => a
-                .errors
-                .iter()
-                .map(|s| clean(s))
-                .collect::<Vec<_>>()
-                .join("; "),
+            ErrorCode::ProfileInvalid if !a.errors.is_empty() => invalid(a),
             _ => clean(&e.to_string()),
         },
         ClientError::Disconnected | ClientError::Connect(_) => DOWN.into(),
         e => clean(&e.to_string()),
     }
+}
+
+/// Plain words for a refused `connect` (V45): wire codes never reach the user.
+fn connect_refusal(e: &ClientError) -> String {
+    match e {
+        ClientError::Api(a) => match a.code {
+            ErrorCode::ProfileBusy => "It is already connected.".into(),
+            ErrorCode::FullTunnelActive => {
+                "Another Tunnel already carries all traffic. Disconnect it first.".into()
+            }
+            ErrorCode::RouteOverlap => {
+                status::failure_text(Some(tunnelkeeper_api::wire::FailReason::RouteOverlap)).into()
+            }
+            ErrorCode::EngineBusy => "Another IPsec Tunnel is up, and the two do not have \
+                 separate Gateway identities. Disconnect it first."
+                .into(),
+            ErrorCode::NoSuchProfile => "There is no such Profile any more.".into(),
+            ErrorCode::ProfileInvalid if !a.errors.is_empty() => invalid(a),
+            ErrorCode::ProfileInvalid => "The Profile is not valid.".into(),
+            ErrorCode::DaemonStopping => "The Daemon is stopping.".into(),
+            _ => clean(&e.to_string()),
+        },
+        ClientError::Disconnected | ClientError::Connect(_) => DOWN.into(),
+        e => clean(&e.to_string()),
+    }
+}
+
+/// The Daemon's reasons a Profile is not valid, joined.
+fn invalid(a: &tunnelkeeper_api::error::ApiError) -> String {
+    a.errors
+        .iter()
+        .map(|s| clean(s))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The Profile's Tunnel that holds it (not failed, not on its way out), as the Daemon counts it.
+fn live_tunnel(m: &Mirror, profile: &str) -> Option<TunnelId> {
+    m.tunnels()
+        .find(|t| {
+            t.profile == profile
+                && !matches!(t.state, TunnelState::Failed | TunnelState::Disconnecting)
+        })
+        .map(|t| t.id.clone())
 }
 
 // ---- the task ----
@@ -511,10 +550,14 @@ impl<U: Ui> Agent<U> {
                 }
             }
             Cmd::ConnectWith(profile, offers) => {
-                if !offers.is_empty() {
-                    self.offers.insert(profile.clone(), offers);
+                if let Some(id) = live_tunnel(c.mirror(), &profile) {
+                    self.follow(&profile, id, c.mirror());
+                } else {
+                    if !offers.is_empty() {
+                        self.offers.insert(profile.clone(), offers);
+                    }
+                    self.connect(profile, c).await;
                 }
-                self.connect(profile, c).await;
             }
             Cmd::DisconnectProfile(profile) => {
                 let id = c
@@ -530,7 +573,12 @@ impl<U: Ui> Agent<U> {
     }
 
     /// This GUI's Connect (T55): "Connecting" note and the status window at once, then the request.
+    /// A Profile already live: its window, nothing sent (V45).
     async fn connect(&mut self, profile: String, c: &mut Client) {
+        if let Some(id) = live_tunnel(c.mirror(), &profile) {
+            self.follow(&profile, id, c.mirror());
+            return;
+        }
         self.note(Note::Connecting(profile.clone()));
         self.own.insert(profile.clone());
         if self.prefs.progress_window {
@@ -557,9 +605,17 @@ impl<U: Ui> Agent<U> {
                 }
             }
             Err(e) => {
-                let why = clean(&e.to_string());
                 self.own.remove(&profile);
                 self.offers.remove(&profile);
+                // Another Client's Tunnel came up while this click was on its way.
+                if let ClientError::Api(a) = &e
+                    && a.code == ErrorCode::ProfileBusy
+                    && let Some(id) = live_tunnel(c.mirror(), &profile)
+                {
+                    self.follow(&profile, id, c.mirror());
+                    return;
+                }
+                let why = connect_refusal(&e);
                 match self.status.get_mut(&profile) {
                     Some(w) => w.watch.refused = Some(why),
                     None => self.ui.notify(Note::Refused(profile, why)),
@@ -588,6 +644,26 @@ impl<U: Ui> Agent<U> {
             let Some(id) = tunnel else {
                 return;
             };
+            self.watch(profile, id, m);
+        }
+        self.ui.show_status(profile);
+    }
+
+    /// The window of the Profile's live Tunnel `id`: kept when it already watches it (V45).
+    fn follow(&mut self, profile: &str, id: TunnelId, m: &Mirror) {
+        if self
+            .status
+            .get(profile)
+            .is_none_or(|w| w.tunnel.as_ref() != Some(&id))
+        {
+            self.watch(profile, id, m);
+        }
+        self.ui.show_status(profile);
+    }
+
+    /// A window that watches Tunnel `id` as the menu opens it.
+    fn watch(&mut self, profile: &str, id: TunnelId, m: &Mirror) {
+        {
             let mut watch = Watch::new(profile, false);
             watch.answered = self.answered.contains(&id);
             if let Some(t) = m.tunnel(&id) {
@@ -603,7 +679,6 @@ impl<U: Ui> Agent<U> {
                 },
             );
         }
-        self.ui.show_status(profile);
     }
 
     fn status_view(&self, profile: &str, m: &Mirror) -> Option<status::View> {

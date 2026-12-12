@@ -959,3 +959,127 @@ async fn profiles_list_is_none_while_the_daemon_is_gone() {
         .unwrap();
     assert!(r.is_none(), "{r:?}");
 }
+
+// ---- B51 / V45: Connect of a live Profile ----
+
+/// Waits until the status view of `profile` reaches `stage`.
+async fn stage_of(rig: &Rig, profile: &str, stage: crate::status::Stage) -> crate::status::View {
+    for _ in 0..200 {
+        if let Some(v) = rig.status(profile).await
+            && v.stage == stage
+        {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "{profile} never reached {stage:?}: {:?}",
+        rig.status(profile).await
+    );
+}
+
+/// No user-facing event (prompt, notification) for a while.
+async fn no_ev(rig: &mut Rig) {
+    let r = tokio::time::timeout(Duration::from_millis(300), rig.ev.recv()).await;
+    assert!(r.is_err(), "unexpected UI event: {r:?}");
+}
+
+/// V45: Connect (menu, Retry) of a Profile whose Tunnel is live sends no `connect`, posts no
+/// "Connecting" note and opens that Tunnel's window; a `profile_busy` reply (the Tunnel came from
+/// another Client while this click was on its way) does the same, with no failure shown.
+#[tokio::test]
+async fn connect_with_live_tunnel_opens_its_window() {
+    use crate::status::Stage;
+    let mut rig = Rig::new();
+    let mut peer = Peer::accept(
+        &rig.listener,
+        snapshot(
+            vec![tunnel(1, "corp", TunnelState::Up)],
+            vec![],
+            vec![profile("corp", true), profile("lab", true)],
+        ),
+    )
+    .await;
+    peer.quiet().await;
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    rig.tx
+        .send(Cmd::NoteAction("corp".into(), NoteAction::Retry))
+        .unwrap();
+    peer.quiet().await;
+    let v = stage_of(&rig, "corp", Stage::Up).await;
+    assert!(!v.note_error, "{v:?}");
+    assert!(
+        !rig.side().contains(&Side::Connecting("corp".into())),
+        "{:?}",
+        rig.side()
+    );
+    assert!(rig.side().contains(&Side::Status("corp".into())));
+    no_ev(&mut rig).await;
+
+    rig.tx.send(Cmd::Connect("lab".into())).unwrap();
+    let r = peer.request().await;
+    peer.event(Event::Tunnel(tunnel(2, "lab", TunnelState::Connecting)))
+        .await;
+    peer.send(DaemonMsg::Reply(Reply::err(
+        Some(r.id),
+        ApiError::new(ErrorCode::ProfileBusy),
+    )))
+    .await;
+    let v = stage_of(&rig, "lab", Stage::Reach).await;
+    assert!(!v.note_error, "{v:?}");
+    peer.event(Event::Tunnel(tunnel(2, "lab", TunnelState::Up)))
+        .await;
+    let v = stage_of(&rig, "lab", Stage::Up).await;
+    assert!(!v.note_error, "{v:?}");
+    assert_eq!(rig.ev().await, Ev::Note(Note::Up("lab".into())));
+    no_ev(&mut rig).await;
+}
+
+/// V45: connect refusals reach the user in plain words, never the wire code: in the window, and
+/// in the notification when the window was closed first.
+#[tokio::test]
+async fn connect_refusal_in_plain_words() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    for code in [
+        ErrorCode::FullTunnelActive,
+        ErrorCode::RouteOverlap,
+        ErrorCode::EngineBusy,
+        ErrorCode::NoSuchProfile,
+        ErrorCode::ProfileInvalid,
+        ErrorCode::DaemonStopping,
+    ] {
+        rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+        let r = d.request().await;
+        d.send(DaemonMsg::Reply(Reply::err(
+            Some(r.id),
+            ApiError::new(code),
+        )))
+        .await;
+        let v = stage_reaches(&rig, crate::status::Stage::FailRoute).await;
+        assert!(
+            !v.note.contains(code.as_str()) && v.note.ends_with('.'),
+            "{code:?}: {:?}",
+            v.note
+        );
+    }
+
+    rig.tx.send(Cmd::Connect("corp".into())).unwrap();
+    let r = d.request().await;
+    rig.tx.send(Cmd::StatusClosed("corp".into())).unwrap();
+    d.send(DaemonMsg::Reply(Reply::err(
+        Some(r.id),
+        ApiError::new(ErrorCode::EngineBusy),
+    )))
+    .await;
+    match rig.ev().await {
+        Ev::Note(Note::Refused(p, why)) => {
+            assert_eq!(p, "corp");
+            assert!(
+                !why.contains("engine_busy") && why.ends_with('.'),
+                "{why:?}"
+            );
+        }
+        e => panic!("expected a refusal note, got {e:?}"),
+    }
+}
