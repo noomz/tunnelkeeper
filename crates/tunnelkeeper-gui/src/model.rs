@@ -438,6 +438,9 @@ pub enum Note {
     /// A command this user gave was done (T33: Install CLI, macOS only).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Done(String, String),
+    /// A newer release is out (Linux, T61): version, how to update.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Release(String, String),
 }
 
 impl Note {
@@ -451,6 +454,7 @@ impl Note {
             Self::Prompt(p, _) => format!("{p}: needs input"),
             Self::Refused(p, _) => format!("{p}: not done"),
             Self::Done(p, _) => format!("{p}: done"),
+            Self::Release(v, _) => format!("Tunnelkeeper {v} is out"),
         }
     }
 
@@ -465,7 +469,7 @@ impl Note {
             Self::Prompt(_, k) => {
                 format!("Waiting for: {}. Answer it from the menu.", prompt_name(*k))
             }
-            Self::Refused(_, why) | Self::Done(_, why) => why.clone(),
+            Self::Refused(_, why) | Self::Done(_, why) | Self::Release(_, why) => why.clone(),
         }
     }
 }
@@ -511,7 +515,9 @@ impl Note {
             Self::Connecting(_) | Self::Reconnecting(_) => NoteKind::Progress,
             Self::Up(_) => NoteKind::Success,
             Self::Failed(..) | Self::Dropped(_) => NoteKind::Failure,
-            Self::Prompt(..) | Self::Refused(..) | Self::Done(..) => NoteKind::Plain,
+            Self::Prompt(..) | Self::Refused(..) | Self::Done(..) | Self::Release(..) => {
+                NoteKind::Plain
+            }
         }
     }
 
@@ -545,6 +551,7 @@ impl Note {
             | Self::Prompt(p, _)
             | Self::Refused(p, _)
             | Self::Done(p, _) => p,
+            Self::Release(..) => "",
         }
     }
 

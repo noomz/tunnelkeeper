@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test builds only (T64): the update feed may be http on this machine.
+test-feed = []
+
 [[bin]]
 name = "tunnelkeeper-gui"
 path = "src/main.rs"
@@ -33,10 +37,12 @@ zeroize = "1"
 block2 = "0.6"
 nix = { version = "0.30", default-features = false, features = ["fs"] }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSURL", "NSURLResponse"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSURL", "NSURLResponse"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentWorld", "WKFrameInfo", "WKNavigationDelegate", "WKNavigationResponse", "WKWebView"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Release notice (T61): GitHub's latest release, at most once a day; system OpenSSL 3 (Apache-2.0).
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 # Same versions as wry (Tauri's webview), which pins them.
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }

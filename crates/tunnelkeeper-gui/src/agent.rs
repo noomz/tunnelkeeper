@@ -86,6 +86,14 @@ pub enum Cmd {
     ConnectWith(String, Offers),
     /// Disconnect the Profile's Tunnel.
     DisconnectProfile(String),
+    /// Profiles whose Tunnel is live: the update warning and the reconnect record (T61).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    LiveProfiles(oneshot::Sender<Vec<String>>),
+    /// Connect these once the Daemon answers: the Profiles up before an update (T61).
+    ReconnectAfter(Vec<String>),
+    /// A notification from outside the task (Linux release notice, T61).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Notify(Note),
 }
 
 /// Wait between attempts to reach the Daemon.
@@ -229,6 +237,18 @@ fn live_tunnel(m: &Mirror, profile: &str) -> Option<TunnelId> {
         .map(|t| t.id.clone())
 }
 
+/// Profiles whose Tunnel is live, once each, sorted (T61).
+fn live_profiles(m: &Mirror) -> Vec<String> {
+    let mut v: Vec<String> = m
+        .tunnels()
+        .filter(|t| !matches!(t.state, TunnelState::Failed | TunnelState::Disconnecting))
+        .map(|t| t.profile.clone())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 // ---- the task ----
 
 struct Open {
@@ -286,6 +306,8 @@ pub struct Agent<U: Ui> {
     own: BTreeSet<String>,
     /// Imported credentials waiting for their Tunnel's first prompt.
     offers: BTreeMap<String, Offers>,
+    /// Profiles to connect at the next attach: up before an update (T61).
+    after_update: Vec<String>,
 }
 
 /// One status window: what it watches, and since when.
@@ -316,6 +338,7 @@ impl<U: Ui> Agent<U> {
             prefs: Prefs::default(),
             own: BTreeSet::new(),
             offers: BTreeMap::new(),
+            after_update: Vec::new(),
         }
     }
 
@@ -359,6 +382,9 @@ impl<U: Ui> Agent<U> {
                         let c = client.insert(c);
                         self.prompts(c.mirror());
                         self.ui.render(&self.link, Some(c.mirror()), &self.answered);
+                        for p in std::mem::take(&mut self.after_update) {
+                            self.connect(p, c).await;
+                        }
                     }
                     Ok(Err(e)) => {
                         self.down(&e, None);
@@ -440,6 +466,9 @@ impl<U: Ui> Agent<U> {
                     Some(Cmd::Submit(_, _, reply) | Cmd::SamlResult(_, _, reply)) => {
                         let _ = reply.send(vec!["The Daemon is not reachable.".into()]);
                     }
+                    Some(Cmd::LiveProfiles(reply)) => { let _ = reply.send(Vec::new()); }
+                    Some(Cmd::ReconnectAfter(v)) => self.after_update = v,
+                    Some(Cmd::Notify(n)) => self.ui.notify(n),
                     Some(_) => {}
                 }
             }
@@ -497,6 +526,15 @@ impl<U: Ui> Agent<U> {
                 let _ = reply.send(errors);
             }
             Cmd::Prefs(p) => self.prefs = p,
+            Cmd::LiveProfiles(reply) => {
+                let _ = reply.send(live_profiles(c.mirror()));
+            }
+            Cmd::ReconnectAfter(v) => {
+                for p in v {
+                    self.connect(p, c).await;
+                }
+            }
+            Cmd::Notify(n) => self.ui.notify(n),
             Cmd::Profiles(reply) => {
                 // The client reconnects on its own; its mirror is stale until then.
                 let rows =

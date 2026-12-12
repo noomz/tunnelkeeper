@@ -30,6 +30,10 @@ done
 # The window header icon (48 pt @2x).
 png app 96 ../ui/app-icon.png
 
+# Settings › Updates card (T61, 52 pt @2x): up to date / an update is out.
+png notify-success 104 ../ui/badge-ok.png
+png notify-progress 104 ../ui/badge-new.png
+
 if command -v iconutil >/dev/null; then
   set_=$(mktemp -d)/icon.iconset
   mkdir -p "$set_"

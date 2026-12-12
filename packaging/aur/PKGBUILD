@@ -88,9 +88,9 @@ package_tunnelkeeper-gui-bin() {
   # From readelf NEEDED of usr/bin/tunnelkeeper-gui on both arches (as the .deb's shlibdeps; aarch64 also
   # links libpango-1.0 + libcairo-gobject, the latter in cairo). The tray library is
   # dlopen'ed (libappindicator-sys: libayatana-appindicator3.so.1), so no NEEDED entry shows it.
-  # Icons go into the hicolor theme.
+  # Icons go into the hicolor theme. openssl: the release notice (T61, reqwest native-tls: libssl, libcrypto).
   depends=("tunnelkeeper-bin=${pkgver}" glibc libgcc glib2 dbus gtk3 gdk-pixbuf2 cairo pango webkit2gtk-4.1 libsoup3
-    libayatana-appindicator hicolor-icon-theme)
+    openssl libayatana-appindicator hicolor-icon-theme)
   # "Website" in the About window runs /usr/bin/xdg-open; without it the window shows the address (T51).
   optdepends=('xdg-utils: open the project website from the About window')
   provides=(tunnelkeeper-gui)

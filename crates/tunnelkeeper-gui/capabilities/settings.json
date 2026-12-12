@@ -1,6 +1,6 @@
 {
   "identifier": "settings",
-  "description": "Settings window: switches, Profiles (read-only details, Forget, Import, Delete), Command-line tool, About (T60). No prompt answers.",
+  "description": "Settings window: switches, Profiles (read-only details, Forget, Import, Delete), Updates (T61), Command-line tool, About (T60). No prompt answers.",
   "windows": [
     "settings-*"
   ],
@@ -14,6 +14,11 @@
     "allow-profile-delete",
     "allow-profile-import",
     "allow-import-connect",
+    "allow-updates-view",
+    "allow-updates-set",
+    "allow-updates-check",
+    "allow-updates-install",
+    "allow-updates-later",
     "allow-cli-install",
     "allow-about-view",
     "allow-about-site",

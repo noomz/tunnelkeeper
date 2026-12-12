@@ -49,6 +49,7 @@ fn prefs_never_hide_prompts_refusals_or_own_failures() {
         notify_connecting: false,
         notify_connected: false,
         notify_problems: false,
+        new_version: false,
     };
     let p = "office".to_string();
     assert!(!off.shows(&Note::Connecting(p.clone()), false));

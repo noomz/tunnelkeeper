@@ -25,6 +25,11 @@ fn main() {
         "about_site",
         "close_window",
         "fit_window",
+        "updates_view",
+        "updates_set",
+        "updates_check",
+        "updates_install",
+        "updates_later",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("tauri build failed");

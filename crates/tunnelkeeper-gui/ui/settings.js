@@ -25,7 +25,8 @@ function show(sec) {
   for (const a of $("side").querySelectorAll("a")) a.classList.toggle("on", a.dataset.sec === sec);
   for (const m of document.querySelectorAll("main.sec")) m.hidden = m.id !== sec;
   if (sec === "profiles") pollProfiles();
-  if (sec === "cli" || sec === "general") loadGeneral();
+  if (sec === "cli" || sec === "general" || sec === "updates") loadGeneral();
+  if (sec === "updates") loadUpdates();
 }
 
 for (const a of $("side").querySelectorAll("a")) {
@@ -41,7 +42,7 @@ async function loadGeneral() {
   const mac = general.os === "macos";
   for (const e of document.querySelectorAll(".mac-only")) e.hidden = !mac;
   $("login-row").hidden = general.start_at_login == null;
-  for (const box of document.querySelectorAll("input.sw")) {
+  for (const box of document.querySelectorAll("input.sw[data-key]")) {
     const k = box.dataset.key;
     box.checked = k === "start_at_login" ? !!general.start_at_login : !!general.prefs[k];
   }
@@ -49,9 +50,11 @@ async function loadGeneral() {
     $("cli-state").textContent = general.cli[0];
     $("cli-install").disabled = !general.cli[1];
   }
+  // A found update opens the window at Updates (T61); asked once.
+  if (general.section) show(general.section);
 }
 
-for (const box of document.querySelectorAll("input.sw")) {
+for (const box of document.querySelectorAll("input.sw[data-key]")) {
   box.addEventListener("change", async () => {
     $("general-error").textContent = "";
     try {
@@ -75,6 +78,111 @@ $("site").addEventListener("click", () => {
     $("url").textContent = url;
     $("nosite").hidden = false;
   });
+});
+
+// ---- Updates (T61) ----
+
+const DAY_FMT = { day: "numeric", month: "short", year: "numeric" };
+
+function checkedAt(secs) {
+  if (secs == null) return "Not checked yet";
+  const d = new Date(secs * 1000);
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = d.toDateString() === new Date().toDateString() ? "today" : d.toLocaleDateString([], DAY_FMT);
+  return "Checked " + day + " at " + t;
+}
+
+function released(s) {
+  const d = s ? new Date(s) : null;
+  return d && !isNaN(d) ? " · released " + d.toLocaleDateString([], DAY_FMT) : "";
+}
+
+function drawCard(badge, title, sub) {
+  $("up-badge").src = badge;
+  $("up-title").textContent = title;
+  $("up-sub").textContent = sub;
+}
+
+function drawMacUpdates(v) {
+  const s = v.stage;
+  const have = "Tunnelkeeper " + v.version;
+  const last = checkedAt(v.last_check);
+  let notes = [];
+  let ask = false;
+  let busy = true;
+  let err = "";
+  switch (s.kind) {
+    case "off": drawCard("badge-ok.png", have, s.why); break;
+    case "idle": drawCard("badge-ok.png", have, last); busy = false; break;
+    case "checking": drawCard("badge-ok.png", have, "Checking for updates…"); break;
+    case "up_to_date": drawCard("badge-ok.png", have + " is up to date", last); busy = false; break;
+    case "available":
+      drawCard("badge-new.png", "Tunnelkeeper " + s.version + " is available", "You have " + v.version + released(s.date));
+      notes = s.notes;
+      ask = true;
+      break;
+    case "ready":
+      drawCard("badge-new.png", "Tunnelkeeper " + s.version + " is ready to install", "You have " + v.version);
+      ask = true;
+      break;
+    case "downloading":
+      drawCard("badge-new.png", "Downloading the update…", s.total ? Math.min(100, Math.round((s.got * 100) / s.total)) + " %" : "");
+      break;
+    case "extracting": drawCard("badge-new.png", "Preparing the update…", ""); break;
+    case "stopping": drawCard("badge-new.png", "Stopping the Daemon…", "Connected Tunnels go down now and reconnect after the update."); break;
+    case "installing": drawCard("badge-new.png", "Installing the update…", "Tunnelkeeper opens again when it is done."); break;
+    case "failed": drawCard("badge-ok.png", have, last); err = s.why; busy = false; break;
+  }
+  $("up-notes-box").hidden = notes.length === 0;
+  $("up-notes").replaceChildren(...notes.map((n) => el("li", "", n)));
+  $("up-warn").textContent = ask && v.warning ? v.warning : "";
+  $("up-error").textContent = err;
+  $("up-ask").hidden = !ask;
+  $("up-install").disabled = false;
+  $("up-later").disabled = false;
+  $("up-check").hidden = false;
+  $("up-check").disabled = busy || ask;
+  // While an update is offered, the page is about it alone (mockup).
+  $("up-mac").hidden = s.kind === "off" || ask;
+  $("up-auto").checked = !!v.auto;
+  $("up-auto").disabled = v.auto == null;
+}
+
+function drawLinuxUpdates(v) {
+  const h = v.how;
+  if (v.latest) drawCard("badge-new.png", "Tunnelkeeper " + v.latest + " is out", "You have " + v.version + ". " + h.from);
+  else drawCard("badge-ok.png", "Tunnelkeeper " + v.version, h.from);
+  $("up-lead").textContent = h.lead;
+  $("up-cmd").textContent = h.command;
+  $("up-cmd").hidden = !h.command;
+  $("up-linux").hidden = false;
+}
+
+async function loadUpdates() {
+  const v = await invoke("updates_view").catch(() => null);
+  if (!v) return;
+  if (v.os === "macos") drawMacUpdates(v);
+  else drawLinuxUpdates(v);
+}
+
+$("up-check").addEventListener("click", () => {
+  $("up-check").disabled = true;
+  invoke("updates_check").catch(() => {});
+  setTimeout(loadUpdates, 300);
+});
+$("up-install").addEventListener("click", () => {
+  $("up-install").disabled = true;
+  $("up-later").disabled = true;
+  invoke("updates_install").catch(() => {});
+  setTimeout(loadUpdates, 300);
+});
+$("up-later").addEventListener("click", () => {
+  invoke("updates_later").catch(() => {});
+  setTimeout(loadUpdates, 300);
+});
+$("up-auto").addEventListener("change", () => {
+  invoke("updates_set", { on: $("up-auto").checked }).catch(() => {});
+  setTimeout(loadUpdates, 300);
 });
 
 // ---- Profiles ----
@@ -349,6 +457,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && $("pconfirm").hidden && $("imported").hidden) invoke("close_window");
 });
 setInterval(() => { if (section === "profiles") pollProfiles(); }, 1000);
+setInterval(() => { if (section === "updates") loadUpdates(); }, 1000);
 setInterval(() => { if (section === "profiles" && $("imported").hidden) loadDetail(); }, 5000);
 loadGeneral();
 pollProfiles();

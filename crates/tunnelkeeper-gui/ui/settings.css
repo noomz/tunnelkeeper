@@ -60,6 +60,13 @@ html:not(.linux) .pdet { padding-top: 34px; }
 .confirm { background: var(--field); border: 1px solid var(--sep); border-radius: 10px; padding: 12px; margin: 10px 0; }
 .btnrow { display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px; }
 .names { margin: 0 0 12px; padding-left: 18px; }
+/* Updates (T61). */
+.card { display: flex; gap: 14px; align-items: center; background: var(--field); border: 1px solid var(--sep); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+.card img { width: 52px; height: 52px; flex: none; }
+.card > div { flex: 1; min-width: 0; }
+.card b { font-size: 14px; }
+.card .fine { margin: 2px 0 0; }
+.card button { flex: none; }
 .notes2b { font-size: 12.5px; margin: 0 0 12px; }
 .notes2b ul { margin: 4px 0 0; padding-left: 18px; color: var(--fg2); white-space: pre-wrap; }
 .callout p { margin: 0 0 4px; }

@@ -1,10 +1,13 @@
-//! macOS hooks of the SAML window (§C.gui T32). The GUI's only unsafe code (V10).
+//! macOS hooks of the SAML window (§C.gui T32), and the Sparkle shim (`sparkle`, T61). The GUI's
+//! only unsafe code (V10).
 //!
 //! wry owns the WKWebView's navigation delegate and its response handler sees no headers, so a
 //! forwarding delegate takes its place: it reads the main-frame response headers, then hands every
 //! call on to wry's delegate (`respondsToSelector:` + `forwardingTargetForSelector:`), so wry's
 //! navigation policy, page-load events and downloads keep working. The web view keeps the
 //! forwarder alive (associated object): WebKit holds its delegate weakly.
+
+pub mod sparkle;
 
 use std::cell::Cell;
 use std::ffi::c_void;
