@@ -50,7 +50,7 @@ dry=1
 # Every requirement first: nothing runs when one is missing.
 if want apt; then
   for t in dpkg-deb dpkg-scanpackages gpg gpgv; do
-    command -v "$t" >/dev/null 2>&1 || die "apt step: no $t. Run it on Linux (Debian/Ubuntu: apt-get install dpkg-dev gnupg gpgv xz-utils), or in the container ci/linux_publish_test.sh uses: docker run --rm -it -v \"\$PWD\":/src -w /src ubuntu:24.04 (then: $0 $tag apt). Cask and AUR steps run here: $0 $tag cask aur"
+    command -v "$t" >/dev/null 2>&1 || die "apt step: no $t. Run it on Linux (Debian/Ubuntu: apt-get install dpkg-dev gnupg gpgv xz-utils), or in the container ci/linux_publish_test.sh uses: docker run --rm -it -v \"\$PWD\":/src -w /src ubuntu:24.04 (then: $0 $tag apt). Cask, AUR and appcast steps run here: $0 $tag cask aur appcast"
   done
   [ -n "${TK_APT_KEY:-}" ] || die "apt step: TK_APT_KEY (signing key fingerprint) is not set"
 fi
