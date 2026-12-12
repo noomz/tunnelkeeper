@@ -116,11 +116,34 @@ function current() {
 }
 
 let headFor = null;
-// The state key a Connect / Disconnect click was made in: the button waits for a new state
-// (the list polls every second), at most ACT_WAIT_MS (a refusal leaves the state as it was).
-let actedFor = null;
+// This GUI's Connect / Disconnect click (B51, B52): {name, action, between}. The button stays
+// disabled while it still offers the clicked action (the list polls every second); when it
+// comes back offering the opposite action, it waits SETTLE_MS more, so a repeated click never
+// undoes a fast connect. Back to the same action after an in-between state = attempt over.
+// A refusal leaves the action as it was: ACT_WAIT_MS ends the wait then.
+let acted = null;
 let actTimer = null;
 const ACT_WAIT_MS = 3000;
+let settle = null; // {name, until}
+const SETTLE_MS = 1000;
+
+function held(r) {
+  if (settle && settle.name === r.name && Date.now() < settle.until) return true;
+  return !!acted && acted.name === r.name && r.action === acted.action;
+}
+
+function followAction(r) {
+  if (!acted || !r || r.name !== acted.name) return;
+  if (!r.action) {
+    acted.between = true;
+  } else if (r.action !== acted.action) {
+    settle = { name: r.name, until: Date.now() + SETTLE_MS };
+    setTimeout(drawHead, SETTLE_MS);
+    acted = null;
+  } else if (acted.between) {
+    acted = null;
+  }
+}
 
 function drawHead() {
   const r = current();
@@ -129,8 +152,8 @@ function drawHead() {
     // A new Profile or a new state: an old Delete error no longer applies.
     headFor = key;
     $("pdelete-error").textContent = "";
-    actedFor = null;
   }
+  followAction(r);
   $("detail").hidden = !r;
   $("nodetail").hidden = !!r || !rows || rows.length === 0;
   if (!r) return;
@@ -139,7 +162,7 @@ function drawHead() {
   $("pstate").className = "sub" + (r.dot === "up" ? " ok" : r.dot === "failed" ? " bad" : "");
   $("paction").hidden = !r.action;
   if (r.action) $("paction").textContent = r.action === "connect" ? "Connect" : "Disconnect";
-  $("paction").disabled = actedFor === key;
+  $("paction").disabled = held(r);
   $("pedit").textContent = "tunnelkeeper profile edit " + r.name;
 }
 
@@ -207,16 +230,17 @@ function drawDetail() {
 
 $("paction").addEventListener("click", () => {
   const r = current();
-  if (!r || !r.action || actedFor === headFor) return;
-  actedFor = headFor;
+  if (!r || !r.action || held(r)) return;
+  const mine = { name: r.name, action: r.action, between: false };
+  acted = mine;
   $("paction").disabled = true;
   clearTimeout(actTimer);
   actTimer = setTimeout(() => {
-    actedFor = null;
+    if (acted === mine && !mine.between) acted = null;
     drawHead();
   }, ACT_WAIT_MS);
   invoke("profile_action", { name: r.name, action: r.action }).catch(() => {
-    actedFor = null;
+    if (acted === mine) acted = null;
     drawHead();
   });
 });
