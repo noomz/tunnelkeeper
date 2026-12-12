@@ -71,3 +71,9 @@ The command-line tool does everything the tray app does, so the tray is optional
 
 - Linux: your user must be in the `tunnelkeeper` group (`sudo usermod -aG tunnelkeeper "$USER"`, then log out and in), and the service must run (`systemctl status tunnelkeeper`).
 - macOS: open Tunnelkeeper.app once. If the menu says the Daemon waits for approval, turn it on in System Settings → General → Login Items & Extensions.
+
+## Updates
+
+- macOS: the app checks for updates by itself unless you turn that off in Settings, under Updates, and it installs an update only after you approve it. Connected Tunnels go down while the update installs and connect again after it.
+- macOS, versions 0.1.0 and 0.1.1: these have no updater in the app. Upgrade them once with Homebrew, naming the cask: `brew upgrade --cask tunnelkeeper`. A plain `brew upgrade` skips Tunnelkeeper, because the cask marks the app as one that updates itself. After this one upgrade, updates come through the app.
+- Linux: update with your package manager (`sudo apt update && sudo apt upgrade`, or your AUR helper). The tray app can tell you when a new version is out: turn on "Tell me when a new version is out" in Settings.
