@@ -187,6 +187,8 @@ jobs:
         run: ci/identifier_freeze_check_test.sh
       - name: engines_pin_test
         run: ci/engines_pin_test.sh
+      - name: release_appcast_test
+        run: ci/release_appcast_test.sh # T63: appcast step, offline (local HTTP, Sparkle + gh stubbed)
       - id: engines
         run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4

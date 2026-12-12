@@ -43,7 +43,7 @@ clone=$work/clone
 git init -q "$clone"
 git -C "$clone" checkout -q -b main
 for f in Cargo.toml Casks/tunnelkeeper.rb packaging/release/assets.sh packaging/release/publish-local.sh \
-  packaging/linux/publish.sh packaging/linux/apt-repo.sh packaging/macos/cask.sh packaging/aur/stamp.sh \
+  packaging/release/appcast.sh packaging/release/appcast.py packaging/linux/publish.sh packaging/linux/apt-repo.sh packaging/macos/cask.sh packaging/aur/stamp.sh \
   packaging/aur/PKGBUILD packaging/aur/tunnelkeeper.sysusers; do
   mkdir -p "$clone/$(dirname "$f")"
   cp -p "$src/$f" "$clone/$f"
@@ -171,6 +171,7 @@ done
 
 if [ "$os" = Linux ]; then
   refused "cask on Linux refused" "cask step: needs macOS" "$tag" cask
+  refused "appcast on Linux refused" "appcast step: needs macOS" "$tag" appcast
   refused "apt without TK_APT_KEY refused" "TK_APT_KEY" "$tag" apt
   gpg --batch --passphrase '' --quick-generate-key "rel <rel@example.invalid>" ed25519 sign never >/dev/null 2>&1
   key=$(gpg --batch --with-colons --list-keys rel 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')
@@ -180,10 +181,20 @@ if [ "$os" = Linux ]; then
     ok "apt dry run: tree signed with the throwaway key, both archs; gh-pages not created"
   else bad "apt dry run"; cat "$work/pl.log"; fi
   rm -rf "$work/tree"
+  # gh-pages already holds the Sparkle feed (appcast step, macOS): the apt publish replaces apt/ only.
+  git init -q "$work/pages"
+  git -C "$work/pages" checkout -q -b gh-pages
+  echo '<rss version="2.0"/>' >"$work/pages/appcast.xml"
+  git -C "$work/pages" add appcast.xml
+  git -C "$work/pages" commit -q -m appcast
+  git -C "$work/pages" push -q "$origin" gh-pages
+  feed_blob=$(git -C "$origin" rev-parse refs/heads/gh-pages:appcast.xml)
   if TK_PUBLISH=1 TK_APT_KEY=$key TK_APT_TREE=$work/tree pl "$tag" apt \
     && git -C "$origin" ls-tree -r --name-only refs/heads/gh-pages | grep -qx "apt/pool/main/t/tunnelkeeper/tunnelkeeper_${v}_amd64.deb"; then
     ok "apt with TK_PUBLISH=1: publish.sh pushed gh-pages to the (local bare) origin"
   else bad "apt with TK_PUBLISH=1"; cat "$work/pl.log"; fi
+  [ "$(git -C "$origin" rev-parse refs/heads/gh-pages:appcast.xml 2>/dev/null)" = "$feed_blob" ] \
+    && ok "  ... appcast.xml on gh-pages kept as it was" || bad "  ... appcast.xml not kept"
   clean && ok "clone still clean after apt" || bad "clone dirty after apt"
 else
   refused "all steps on macOS: apt refused with the dpkg hint, before anything runs" "apt step: no dpkg-deb. Run it on Linux" "$tag"
