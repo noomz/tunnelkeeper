@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Writes the release's THIRD-PARTY-LICENSES (SPEC §C.pkg, §C.lic): every third-party Rust crate in
 # tunnelkeeper + tunnelkeeper-gui for the release targets (cargo-about, packaging/release/about.toml +
-# about.hbs, against Cargo.lock), then the Engine bundle's THIRD-PARTY-LICENSES.engines verbatim.
+# about.hbs, against Cargo.lock), then the Engine bundle's THIRD-PARTY-LICENSES.engines verbatim, then
+# Sparkle's LICENSE (macOS app, T62) verbatim from packaging/macos/sparkle/LICENSE (packaging/macos/build.sh
+# fails when it differs from the pinned tarball's).
 #
 #   packaging/release/licenses.sh <out-file> <engine-bundle-dir>
 #   packaging/release/licenses.sh --cargo-about-version     prints the pinned cargo-about version
 #
 # Needs cargo-about at exactly the pinned version on PATH, installed with:
 #   cargo install --locked "cargo-about@$(packaging/release/licenses.sh --cargo-about-version)" --features cli
-# Fails (no <out-file> left) on: missing or empty fragment, cargo-about missing or another version, a
+# Fails (no <out-file> left) on: missing or empty fragment or Sparkle licence, cargo-about missing or another version, a
 # crate whose licence is not accepted or not detected, or a listed crate set that fails either check:
 #   required: every crate cargo tree -p tunnelkeeper -p tunnelkeeper-gui -e normal,build ships for each
 #             release target, as resolved on this host (build-time deps follow the host: on macOS
@@ -34,6 +36,10 @@ here=$repo/packaging/release
 # A stale file from an earlier run must never pass for this one.
 rm -f "$out"
 [ -s "$frag" ] || die "no Engine licence fragment $frag (or empty)"
+sparkle_lic=$repo/packaging/macos/sparkle/LICENSE
+[ -s "$sparkle_lic" ] || die "no Sparkle licence $sparkle_lic (or empty)"
+# shellcheck source=packaging/macos/sparkle-fetch.sh
+. "$repo/packaging/macos/sparkle-fetch.sh" # sparkle_version
 command -v cargo-about >/dev/null 2>&1 || die "cargo-about not on PATH; install cargo-about $cargo_about_version (see header)"
 got=$(cargo-about --version) || die "cargo-about --version failed"
 [ "$got" = "cargo-about $cargo_about_version" ] || die "need cargo-about $cargo_about_version, found '$got'"
@@ -84,6 +90,10 @@ extra=$(LC_ALL=C comm -23 "$work/listed" "$work/allowed")
   printf 'Part 2: bundled Engines (THIRD-PARTY-LICENSES.engines from the Engine bundle, verbatim)\n'
   printf '################################################################\n\n'
   cat "$frag"
+  printf '\n\n################################################################\n'
+  printf 'Part 3: Sparkle %s (macOS app, Contents/Frameworks/Sparkle.framework; its LICENSE, verbatim)\n' "$sparkle_version"
+  printf '################################################################\n\n'
+  cat "$sparkle_lic"
 } >>"$tmp"
 chmod 644 "$tmp"
 mv "$tmp" "$out"

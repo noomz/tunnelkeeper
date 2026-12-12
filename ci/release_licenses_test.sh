@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test of packaging/release/licenses.sh (T36, SPEC §C.pkg, §C.lic): THIRD-PARTY-LICENSES lists every
 # third-party crate that ships in tunnelkeeper + tunnelkeeper-gui and nothing else, carries the Engine
-# fragment verbatim, is byte-identical across runs, and fails closed. Fake Engine bundle; needs the
+# fragment and Sparkle's LICENSE (T62) verbatim, is byte-identical across runs, and fails closed. Fake Engine bundle; needs the
 # pinned cargo-about on PATH (the workflow installs it) and fails when it is absent. macOS + Linux.
 #
 #   ci/release_licenses_test.sh
@@ -69,9 +69,18 @@ awk -F' [|] ' '/^crate: / && (NF != 3 || $2 == "" || $3 == "") { print; e=1 } EN
 grep -q -E '&(lt|gt|amp|quot);|&#x' "$out" && bad "licence texts not HTML-escaped" || ok "licence texts not HTML-escaped"
 grep -q -e "$HOME" -e '.cargo/registry' "$out" && bad "no local paths in output" || ok "no local paths in output"
 
+# Part 2 (fragment, no trailing newline) ends 3 lines above the Part 3 heading: "", "####", heading.
+p3=$(grep -n '^Part 3: Sparkle ' "$out" | cut -d: -f1 || true)
 size=$(wc -c <"$frag" | tr -d ' ')
-tail -c "$size" "$out" | cmp -s - "$frag" && ok "Engine fragment appended verbatim, last" || bad "Engine fragment appended verbatim, last"
+[ -n "$p3" ] && head -n "$((p3 - 3))" "$out" | tail -c "$((size + 1))" | cmp -s - <(cat "$frag"; echo) \
+  && ok "Engine fragment appended verbatim, before Sparkle" || bad "Engine fragment appended verbatim, before Sparkle"
 grep -q '^Part 2: bundled Engines' "$out" && ok "Engine part has a heading" || bad "Engine part has a heading"
+sparkle=$repo/packaging/macos/sparkle/LICENSE
+tail -c "$(wc -c <"$sparkle" | tr -d ' ')" "$out" | cmp -s - "$sparkle" \
+  && ok "Sparkle LICENSE appended verbatim, last" || bad "Sparkle LICENSE appended verbatim, last"
+# shellcheck source=packaging/macos/sparkle-fetch.sh
+v=$(. "$repo/packaging/macos/sparkle-fetch.sh" && echo "$sparkle_version")
+grep -q "^Part 3: Sparkle $v (macOS app" "$out" && ok "Sparkle part names the pinned version $v" || bad "Sparkle part names version $v"
 
 "$lic" "$work/out2/THIRD-PARTY-LICENSES" "$work/bundle" >/dev/null 2>&1 \
   && cmp -s "$out" "$work/out2/THIRD-PARTY-LICENSES" && ok "two runs byte-identical" || bad "two runs byte-identical"

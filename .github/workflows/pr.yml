@@ -42,6 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }} # no pin line yet: looks up whether release engines-<hash> exists
         run: ci/engines_pin_test.sh
+      - name: sparkle_fetch_test
+        run: ci/sparkle_fetch_test.sh # T62: offline (fake release, download stubbed)
       # T36 release scripts (packaging/release/).
       - name: release_assets_test
         run: ci/release_assets_test.sh
@@ -191,6 +193,11 @@ jobs:
         with:
           path: ~/.cache/tunnelkeeper-engines
           key: engines-${{ runner.arch }}-${{ steps.engines.outputs.id }}
+      # Sparkle tarball (T62); sparkle-fetch.sh checks it against the pin on every run.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tunnelkeeper-sparkle
+          key: sparkle-${{ hashFiles('packaging/macos/sparkle-fetch.sh') }}
       - name: package
         run: TK_NO_TIMESTAMP=1 ci/l2/sign.sh "$RUNNER_TEMP/kc" --run packaging/macos/build.sh
       - name: identifier_freeze_check

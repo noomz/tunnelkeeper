@@ -7,8 +7,10 @@
 # Env: TK_TEAM_ID  required: the Developer ID team every signature must carry. The repo never holds it
 #                  (§C.lic): CI passes the repository variable, a local run passes it by hand.
 # Checks: name = version; stapled ticket; Gatekeeper accepts the dmg; mounted read-only, the app verifies
-# (strict, deep) with every binary signed by TK_TEAM_ID; identifier_freeze_check (V29); binary_link_check
-# on the binaries build.sh checks (V8); app CFBundleShortVersionString = version.
+# (strict, deep) with every binary signed by TK_TEAM_ID, Sparkle included and its XPC services absent
+# (T62); identifier_freeze_check (V29); binary_link_check on the binaries build.sh checks (V8); app
+# CFBundleShortVersionString = version; SUFeedURL + SUPublicEDKey = this checkout's
+# crates/tunnelkeeper-gui/macos/Info.plist (a test-key or test-feed build never passes).
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 die() { printf 'dmg-check: FAIL. %s\n' "$*" >&2; exit 1; }
@@ -44,12 +46,20 @@ app=$mnt/Tunnelkeeper.app
 [ -d "$app" ] || die "$dmg holds no Tunnelkeeper.app"
 codesign --verify --strict --deep --verbose=2 "$app" >&2 || die "Tunnelkeeper.app: signature does not verify"
 xcrun stapler validate "$app" >&2 || die "Tunnelkeeper.app: no stapled ticket"
-for f in "$app" "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+fw=$app/Contents/Frameworks/Sparkle.framework
+for f in "$app" "$app"/Contents/MacOS/* "$app"/Contents/Helpers/* "$fw" "$fw/Versions/B/Autoupdate" \
+  "$fw/Versions/B/Updater.app"; do
   [ "$(team "$f")" = "$TK_TEAM_ID" ] || die "${f#"$mnt"/}: not signed by team TK_TEAM_ID"
+done
+[ -z "$(find "$fw" -name '*.xpc' -o -name XPCServices)" ] || die "Sparkle XPC services in the bundle (app is not sandboxed)"
+src_plist=$repo/crates/tunnelkeeper-gui/macos/Info.plist
+for k in SUFeedURL SUPublicEDKey; do
+  got=$(plutil -extract "$k" raw -o - "$app/Contents/Info.plist" 2>/dev/null || echo "<missing>")
+  [ "$got" = "$(plutil -extract "$k" raw -o - "$src_plist")" ] || die "Tunnelkeeper.app $k is $got, not the one in $src_plist"
 done
 "$repo/ci/identifier_freeze_check.sh" "$app" >&2 || die "identifier_freeze_check (V29)"
 "$repo/ci/binary_link_check.sh" "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui" >&2 \
   || die "binary_link_check (V8)"
 got=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 [ "$got" = "$v" ] || die "Tunnelkeeper.app version is $got, not $v"
-echo "dmg-check: ok: $(basename "$dmg") (stapled, Gatekeeper accepted, signed by TK_TEAM_ID, ids frozen, links system only, version $v)"
+echo "dmg-check: ok: $(basename "$dmg") (stapled, Gatekeeper accepted, signed by TK_TEAM_ID, ids frozen, links system only, version $v, production feed + key)"
