@@ -9,7 +9,7 @@ fn found(v: &str, user: bool) -> Event {
         description: Some("<ul><li>Status window</li><li>OpenSSL &amp; more</li></ul>".into()),
         date: Some("Fri, 18 Dec 2026 10:00:00 +0000".into()),
         user_initiated: user,
-        downloaded: false,
+        got: Got::NotDownloaded,
     }
 }
 
@@ -60,37 +60,58 @@ fn install_only_after_approval_and_daemon_stop_first() {
     assert_eq!(t.stage(), &Stage::Stopping);
 }
 
-#[test]
-fn already_downloaded_update_goes_through_the_daemon_stop() {
-    let mut t = Tracker::new(Stage::Idle);
-    t.on(Event::Found {
+fn found_got(got: Got) -> Event {
+    Event::Found {
         version: "0.2.0".into(),
         description: None,
         date: None,
         user_initiated: true,
-        downloaded: true,
-    });
-    assert_eq!(
-        t.stage(),
-        &Stage::Ready {
-            version: "0.2.0".into()
-        }
-    );
-    assert_eq!(t.approve(), Approve::Proceed);
+        got,
+    }
 }
 
-/// Dismiss at the ready step installs at quit (B12): Later there is Skip.
 #[test]
-fn later_dismisses_a_find_and_skips_a_ready_update() {
-    let mut t = Tracker::new(Stage::Idle);
-    t.on(found("0.2.0", true));
-    assert_eq!(t.later(), Some(Choice::Dismiss));
-    assert_eq!(t.stage(), &Stage::Idle);
-    assert_eq!(t.later(), None);
+fn already_downloaded_update_goes_through_the_daemon_stop() {
+    for got in [Got::Downloaded, Got::Installing] {
+        let mut t = Tracker::new(Stage::Idle);
+        t.on(found_got(got));
+        assert_eq!(
+            t.stage(),
+            &Stage::Ready {
+                version: "0.2.0".into()
+            },
+            "{got:?}"
+        );
+        assert_eq!(t.approve(), Approve::Proceed, "{got:?}");
+    }
+    assert_eq!(Got::of(0), Got::NotDownloaded);
+    assert_eq!(Got::of(1), Got::Downloaded);
+    assert_eq!(Got::of(2), Got::Installing);
+}
 
+/// SPUUserDriver.h: Skip of a found update skips the version for good; Dismiss of an armed
+/// one (found while installing, or ready) installs it at quit (B12). Later never does either.
+#[test]
+fn later_never_skips_a_version_nor_installs_at_quit() {
+    for (got, want) in [
+        (Got::NotDownloaded, Choice::Dismiss),
+        (Got::Downloaded, Choice::Dismiss),
+        (Got::Installing, Choice::Skip),
+    ] {
+        let mut t = Tracker::new(Stage::Idle);
+        t.on(found_got(got));
+        assert_eq!(t.later(), Some(want), "{got:?}");
+        assert_eq!(t.stage(), &Stage::Idle);
+        assert_eq!(t.later(), None, "answered once");
+    }
     let mut t = Tracker::new(Stage::Idle);
     t.on(Event::Ready);
     assert_eq!(t.later(), Some(Choice::Skip));
+    // Nothing open while stopping: Later cannot interrupt an approved install.
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    t.approve();
+    assert_eq!(t.later(), None);
     assert_eq!(Choice::Skip as isize, 0);
     assert_eq!(Choice::Install as isize, 1);
     assert_eq!(Choice::Dismiss as isize, 2);
@@ -99,9 +120,21 @@ fn later_dismisses_a_find_and_skips_a_ready_update() {
 #[test]
 fn failed_stop_installs_nothing() {
     let mut t = Tracker::new(Stage::Idle);
+    t.on(found_got(Got::Downloaded));
+    t.approve();
+    assert_eq!(
+        t.stop_failed("x"),
+        Choice::Dismiss,
+        "download kept, version not skipped"
+    );
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(found_got(Got::Installing));
+    t.approve();
+    assert_eq!(t.stop_failed("x"), Choice::Skip, "armed: cancelled");
+    let mut t = Tracker::new(Stage::Idle);
     t.on(Event::Ready);
     t.approve();
-    t.stop_failed("Could not stop the Daemon.");
+    assert_eq!(t.stop_failed("Could not stop the Daemon."), Choice::Skip);
     assert_eq!(
         t.stage(),
         &Stage::Failed {
@@ -128,6 +161,61 @@ fn finished_answers_stay_after_dismiss_questions_do_not() {
     t.on(found("0.2.0", true));
     t.on(Event::Dismissed);
     assert_eq!(t.stage(), &Stage::Idle);
+}
+
+/// B12: quitting with an armed update cancels it first; an approved install goes on.
+#[test]
+fn quit_cancels_an_armed_update_only() {
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    assert_eq!(t.quit(), Some(Choice::Skip));
+    assert_eq!(t.quit(), None, "answered once");
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(found_got(Got::Installing));
+    assert_eq!(t.quit(), Some(Choice::Skip));
+    for got in [Got::NotDownloaded, Got::Downloaded] {
+        let mut t = Tracker::new(Stage::Idle);
+        t.on(found_got(got));
+        assert_eq!(t.quit(), None, "{got:?}: nothing installs at quit");
+    }
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    t.approve();
+    assert_eq!(t.quit(), None, "approved: the install goes on");
+}
+
+/// An install that fails after the Daemon stop brings the Daemon and the Tunnels back; a
+/// failure before it, or a dismiss during the install, does not.
+#[test]
+fn failure_after_the_stop_restores() {
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(found("0.2.0", true));
+    t.approve();
+    assert_eq!(t.on(Event::Error("download failed".into())), Effect::None);
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    t.approve();
+    assert_eq!(t.on(Event::Error("cancelled".into())), Effect::Restore);
+    assert_eq!(
+        t.stage(),
+        &Stage::Failed {
+            why: "cancelled The update was not installed.".into()
+        }
+    );
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    t.approve();
+    t.on(Event::Installing { terminated: false });
+    assert_eq!(
+        t.on(Event::Error("installer failed".into())),
+        Effect::Restore
+    );
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    t.approve();
+    t.on(Event::Installing { terminated: false });
+    assert_eq!(t.on(Event::Dismissed), Effect::None);
+    assert_eq!(t.stage(), &Stage::Installing);
 }
 
 #[test]

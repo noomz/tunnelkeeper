@@ -139,7 +139,7 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("tauri runtime failed")
-        .run(|_app, event| match event {
+        .run(|app, event| match event {
             #[cfg(target_os = "macos")]
             RunEvent::Ready => tray::ask_notifications(),
             // A menubar app outlives its last window; only Quit ends it.
@@ -147,6 +147,8 @@ fn main() {
             RunEvent::ExitRequested {
                 code: None, api, ..
             } if !updates::app::exiting() => api.prevent_exit(),
+            // Quit: an update armed to install at quit is cancelled first (B12).
+            RunEvent::ExitRequested { .. } | RunEvent::Exit => updates::app::before_exit(app),
             _ => {}
         });
 }
