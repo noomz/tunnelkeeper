@@ -11,7 +11,7 @@ use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, NSObject, NSObjectProtoco
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSBundle, NSDate, NSError, NSString};
 
-use crate::updates::{self, Choice, Event};
+use crate::updates::{self, Choice, Event, Got};
 
 type OnEvent = Box<dyn Fn(Event)>;
 /// Sparkle's reply block for a `SPUUserUpdateChoice`.
@@ -19,8 +19,6 @@ type Reply = RcBlock<dyn Fn(isize)>;
 
 const NO_SPARKLE: &str = "This copy of Tunnelkeeper was built without the updater.";
 const NO_FEED: &str = "This copy of Tunnelkeeper has no valid update feed.";
-/// `SPUUserUpdateStage`: NotDownloaded.
-const NOT_DOWNLOADED: isize = 0;
 
 pub struct Ivars {
     on_event: OnEvent,
@@ -77,7 +75,7 @@ define_class!(
                 description: text(unsafe { msg_send![item, itemDescription] }),
                 date: text(unsafe { msg_send![item, dateString] }),
                 user_initiated,
-                downloaded: stage != NOT_DOWNLOADED,
+                got: Got::of(stage),
             });
         }
 

@@ -81,6 +81,25 @@ mod sparkle_model {
         },
     }
 
+    /// `SPUUserUpdateStage` of a found update.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Got {
+        NotDownloaded,
+        Downloaded,
+        /// Downloaded and armed: Sparkle installs it when the app ends.
+        Installing,
+    }
+
+    impl Got {
+        pub fn of(stage: isize) -> Self {
+            match stage {
+                1 => Self::Downloaded,
+                2 => Self::Installing,
+                _ => Self::NotDownloaded,
+            }
+        }
+    }
+
     /// What Sparkle told the user driver.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Event {
@@ -90,9 +109,7 @@ mod sparkle_model {
             description: Option<String>,
             date: Option<String>,
             user_initiated: bool,
-            /// Already downloaded (or set to install at quit): Install goes straight to the install,
-            /// so it must stop the Daemon first, as Ready does.
-            downloaded: bool,
+            got: Got,
         },
         NotFound,
         Error(String),
@@ -118,10 +135,15 @@ mod sparkle_model {
         Proceed,
         /// Sparkle waits for this app to end.
         Exit,
+        /// The install failed after the Daemon was stopped: register it again and reconnect the
+        /// recorded Profiles.
+        Restore,
     }
 
-    /// `SPUUserUpdateChoice`. At the ready step Dismiss would install at quit, under a live Daemon
-    /// (B12), so "Later" there is Skip.
+    /// `SPUUserUpdateChoice`. Meanings per question (`SPUUserDriver.h`, Sparkle 2.10.1): on a found
+    /// update Skip skips the version for good; Dismiss of an armed update (found while installing,
+    /// or the ready question) still installs it when the app ends, under a live Daemon (B12), and
+    /// Skip there cancels the install without skipping the version.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Choice {
         Skip = 0,
@@ -135,8 +157,30 @@ mod sparkle_model {
         Nothing,
         /// Answer the found update with Install: Sparkle downloads, then asks again (Ready).
         Download,
-        /// Ready already: stop the Daemon, then answer Install.
+        /// Downloaded already: stop the Daemon, then answer Install.
         Proceed,
+    }
+
+    /// The question Sparkle waits on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Question {
+        Found(Got),
+        Ready,
+    }
+
+    impl Question {
+        /// "Not now": never an install at quit, never a version skipped for good when avoidable.
+        fn not_now(self) -> Choice {
+            match self {
+                Self::Found(Got::NotDownloaded | Got::Downloaded) => Choice::Dismiss,
+                Self::Found(Got::Installing) | Self::Ready => Choice::Skip,
+            }
+        }
+
+        /// Sparkle installs it when the app ends.
+        fn armed(self) -> bool {
+            matches!(self, Self::Found(Got::Installing) | Self::Ready)
+        }
     }
 
     #[derive(Debug)]
@@ -144,6 +188,7 @@ mod sparkle_model {
         stage: Stage,
         version: String,
         approved: bool,
+        question: Option<Question>,
     }
 
     impl Tracker {
@@ -152,6 +197,7 @@ mod sparkle_model {
                 stage,
                 version: String::new(),
                 approved: false,
+                question: None,
             }
         }
 
@@ -161,6 +207,11 @@ mod sparkle_model {
 
         pub fn off(&self) -> bool {
             matches!(self.stage, Stage::Off { .. })
+        }
+
+        /// The Daemon is stopping or stopped for an install.
+        fn past_stop(&self) -> bool {
+            matches!(self.stage, Stage::Stopping | Stage::Installing)
         }
 
         pub fn on(&mut self, e: Event) -> Effect {
@@ -174,18 +225,19 @@ mod sparkle_model {
                     description,
                     date,
                     user_initiated,
-                    downloaded,
+                    got,
                 } => {
                     self.version.clone_from(&version);
                     self.approved = false;
-                    self.stage = if downloaded {
-                        Stage::Ready { version }
-                    } else {
+                    self.question = Some(Question::Found(got));
+                    self.stage = if got == Got::NotDownloaded {
                         Stage::Available {
                             version,
                             notes: description.as_deref().map(notes_of).unwrap_or_default(),
                             date,
                         }
+                    } else {
+                        Stage::Ready { version }
                     };
                     if !user_initiated {
                         return Effect::Show;
@@ -193,8 +245,17 @@ mod sparkle_model {
                 }
                 Event::NotFound => self.stage = Stage::UpToDate,
                 Event::Error(why) => {
+                    let restore = self.past_stop();
                     self.approved = false;
-                    self.stage = Stage::Failed { why: clean(&why) };
+                    self.question = None;
+                    let why = clean(&why);
+                    if restore {
+                        self.stage = Stage::Failed {
+                            why: format!("{why} The update was not installed."),
+                        };
+                        return Effect::Restore;
+                    }
+                    self.stage = Stage::Failed { why };
                 }
                 Event::Downloading => self.stage = Stage::Downloading { got: 0, total: 0 },
                 Event::Expected(n) => {
@@ -209,6 +270,7 @@ mod sparkle_model {
                 }
                 Event::Extracting => self.stage = Stage::Extracting,
                 Event::Ready => {
+                    self.question = Some(Question::Ready);
                     if self.approved {
                         self.stage = Stage::Stopping;
                         return Effect::Proceed;
@@ -220,19 +282,18 @@ mod sparkle_model {
                 }
                 Event::Installing { terminated } => {
                     self.stage = Stage::Installing;
+                    self.question = None;
                     if !terminated {
                         return Effect::Exit;
                     }
                 }
                 Event::Dismissed => {
+                    // Never a Restore: Sparkle may dismiss while its install goes on at our exit.
+                    self.question = None;
                     // The answer of a finished check stays on the page; a question that went away doesn't.
-                    if !matches!(
-                        self.stage,
-                        Stage::UpToDate
-                            | Stage::Failed { .. }
-                            | Stage::Stopping
-                            | Stage::Installing
-                    ) {
+                    if !matches!(self.stage, Stage::UpToDate | Stage::Failed { .. })
+                        && !self.past_stop()
+                    {
                         self.stage = Stage::Idle;
                     }
                     self.approved = false;
@@ -260,22 +321,31 @@ mod sparkle_model {
 
         /// Later: the answer for Sparkle's open question, if one is open.
         pub fn later(&mut self) -> Option<Choice> {
-            let c = match self.stage {
-                Stage::Available { .. } => Choice::Dismiss,
-                Stage::Ready { .. } => Choice::Skip,
-                _ => return None,
-            };
+            if !matches!(self.stage, Stage::Available { .. } | Stage::Ready { .. }) {
+                return None;
+            }
+            let c = self.question.take()?.not_now();
             self.stage = Stage::Idle;
             self.approved = false;
             Some(c)
         }
 
-        /// The Daemon could not be stopped: nothing is installed (Sparkle gets Skip).
-        pub fn stop_failed(&mut self, why: &str) {
+        /// The Daemon could not be stopped: nothing is installed. The answer for Sparkle.
+        pub fn stop_failed(&mut self, why: &str) -> Choice {
             self.approved = false;
             self.stage = Stage::Failed {
                 why: format!("{} The update was not installed.", clean(why)),
             };
+            self.question.take().map_or(Choice::Skip, Question::not_now)
+        }
+
+        /// The app ends without an install the user started: an armed update must not install at
+        /// quit under a live Daemon (B12). The answer to send first, if any.
+        pub fn quit(&mut self) -> Option<Choice> {
+            if self.past_stop() {
+                return None;
+            }
+            self.question.take_if(|q| q.armed()).map(Question::not_now)
         }
     }
 
@@ -705,7 +775,11 @@ pub mod app {
     }
 
     #[cfg(target_os = "macos")]
-    pub use mac::start;
+    pub use mac::{before_exit, start};
+
+    /// Nothing installs at quit on Linux.
+    #[cfg(not(target_os = "macos"))]
+    pub fn before_exit(_app: &AppHandle) {}
 
     #[cfg(target_os = "macos")]
     mod mac {
@@ -759,6 +833,36 @@ pub mod app {
                     EXITING.store(true, Ordering::SeqCst);
                     app.exit(0);
                 }
+                Effect::Restore => restore(app),
+            }
+        }
+
+        /// The install did not happen after the Daemon stop: the Daemon comes back, and so do
+        /// the Tunnels that were up.
+        fn restore(app: &AppHandle) {
+            EXITING.store(false, Ordering::SeqCst);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                crate::lifecycle::state(&app).register();
+                if let Some(d) = windows::data_dir(&app) {
+                    let v = take(&d);
+                    if !v.is_empty() {
+                        windows::send(&app, Cmd::ReconnectAfter(v));
+                    }
+                }
+            });
+        }
+
+        /// The app is ending (main thread): an armed update is cancelled first (B12).
+        pub fn before_exit(app: &AppHandle) {
+            if exiting() {
+                return;
+            }
+            let c = app
+                .try_state::<Updates>()
+                .and_then(|st| lock(&st.tracker).quit());
+            if let Some(c) = c {
+                sparkle::reply(c);
             }
         }
 
@@ -767,8 +871,8 @@ pub mod app {
         }
 
         /// The user approved and the update is ready: record the live Profiles, stop the Daemon
-        /// (V38), then let Sparkle install. A stop that fails installs nothing (Skip: Dismiss
-        /// would install at quit, B12) and registers the Daemon again.
+        /// (V38), then let Sparkle install. A stop that fails installs nothing (never Dismiss of
+        /// an armed update: it would install at quit, B12) and registers the Daemon again.
         pub fn proceed(app: &AppHandle) {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -787,12 +891,11 @@ pub mod app {
                     }
                     Err(why) => {
                         eprintln!("updates: {why}");
-                        lock(&st.tracker).stop_failed(&why);
                         if let Some(d) = &dir {
                             let _ = take(d);
                         }
                         crate::lifecycle::state(&app).register();
-                        Choice::Skip
+                        lock(&st.tracker).stop_failed(&why)
                     }
                 };
                 reply(&app, choice);
