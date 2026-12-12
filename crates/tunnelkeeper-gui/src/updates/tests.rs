@@ -311,17 +311,11 @@ fn reconnect_record_is_taken_once() {
 
 #[test]
 fn linux_source_and_command() {
-    let none = |_: &Path| false;
-    let dpkg = |p: &Path| p == Path::new("/var/lib/dpkg/info/tunnelkeeper-gui.list");
-    assert_eq!(source(dpkg, &[]), Source::Apt);
-    assert_eq!(
-        source(none, &["tunnelkeeper-gui-bin-0.1.1-1".into()]),
-        Source::Aur
-    );
-    assert_eq!(
-        source(none, &["tunnelkeeper-bin-0.1.1-1".into()]),
-        Source::Other
-    );
+    let deb = |p: &Path| p == Path::new("/usr/share/doc/tunnelkeeper-gui/copyright");
+    let aur = |p: &Path| p == Path::new("/usr/share/licenses/tunnelkeeper-gui-bin");
+    assert_eq!(source(deb), Source::Apt);
+    assert_eq!(source(aur), Source::Aur);
+    assert_eq!(source(|_: &Path| false), Source::Other);
     assert_eq!(
         how(Source::Apt).command,
         "sudo apt update && sudo apt upgrade"

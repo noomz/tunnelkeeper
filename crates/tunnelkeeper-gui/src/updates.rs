@@ -487,14 +487,12 @@ mod release {
         Other,
     }
 
-    /// `exists`: a file test; `pacman_local`: the entries of `/var/lib/pacman/local`.
-    pub fn source(exists: impl Fn(&Path) -> bool, pacman_local: &[String]) -> Source {
-        if exists(Path::new("/var/lib/dpkg/info/tunnelkeeper-gui.list")) {
+    /// By a file only that package installs, never the package manager's own database (lintian
+    /// `uses-dpkg-database-directly`): the .deb's copyright, the AUR package's licence dir.
+    pub fn source(exists: impl Fn(&Path) -> bool) -> Source {
+        if exists(Path::new("/usr/share/doc/tunnelkeeper-gui/copyright")) {
             Source::Apt
-        } else if pacman_local
-            .iter()
-            .any(|e| e.starts_with("tunnelkeeper-gui-bin-"))
-        {
+        } else if exists(Path::new("/usr/share/licenses/tunnelkeeper-gui-bin")) {
             Source::Aur
         } else {
             Source::Other
@@ -918,13 +916,7 @@ pub mod linux {
     const LATEST: &str = "https://api.github.com/repos/noomz/tunnelkeeper/releases/latest";
 
     pub fn source_here() -> Source {
-        let local: Vec<String> = std::fs::read_dir("/var/lib/pacman/local")
-            .map(|d| {
-                d.filter_map(|e| e.ok()?.file_name().into_string().ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        source(Path::exists, &local)
+        source(Path::exists)
     }
 
     async fn latest() -> Result<Option<String>, String> {
