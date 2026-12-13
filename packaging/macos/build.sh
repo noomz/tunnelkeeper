@@ -30,7 +30,13 @@
 #   TK_SPARKLE_ACCOUNT login keychain account of the Sparkle EdDSA key that signs the appcast (T63).
 #                      Required with TK_NOTARY_PROFILE: its public key must be SUPublicEDKey in
 #                      crates/tunnelkeeper-gui/macos/Info.plist, else no release could ever be signed.
-# Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64[-dev].dmg
+#   TK_TEST_UPDATES_FEED, TK_TEST_UPDATES_ACCOUNT
+#                      test builds only (T64): the built app's SUFeedURL becomes this https feed and its
+#                      SUPublicEDKey the public key of this login keychain account. Both or neither; the
+#                      feed must not be the tracked one, the key must not be the tracked one; refused
+#                      together with TK_NOTARY_PROFILE. dmg named Tunnelkeeper-<version>-arm64[-dev]-test.dmg
+#                      (cask.sh and dmg-check.sh refuse it); the last line says NOT FOR RELEASE.
+# Output: $TK_OUT/Tunnelkeeper.app, $TK_OUT/Tunnelkeeper-<version>-arm64[-dev][-test].dmg
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 log() { printf '== package: %s\n' "$*" >&2; }
@@ -40,6 +46,22 @@ dev=
 if [ "${TK_DEV_ENGINES:-}" = 1 ]; then
   [ -z "${TK_NOTARY_PROFILE:-}" ] || die "TK_DEV_ENGINES=1 with TK_NOTARY_PROFILE: a dev build is never notarized (unset one)"
   dev=-dev
+fi
+src_plist=$repo/crates/tunnelkeeper-gui/macos/Info.plist
+# Test-only update feed + key (T64). Checked before anything is fetched or built.
+test_upd=
+if [ -n "${TK_TEST_UPDATES_FEED:-}${TK_TEST_UPDATES_ACCOUNT:-}" ]; then
+  [ -n "${TK_TEST_UPDATES_FEED:-}" ] && [ -n "${TK_TEST_UPDATES_ACCOUNT:-}" ] \
+    || die "TK_TEST_UPDATES_FEED and TK_TEST_UPDATES_ACCOUNT go together (set both or neither)"
+  [ -z "${TK_NOTARY_PROFILE:-}" ] \
+    || die "TK_TEST_UPDATES_* with TK_NOTARY_PROFILE: a test-feed build is never notarized (unset one)"
+  case $TK_TEST_UPDATES_FEED in
+    https://?*) ;;
+    *) die "TK_TEST_UPDATES_FEED must be an https URL (the GUI refuses any other feed)" ;;
+  esac
+  [ "$TK_TEST_UPDATES_FEED" != "$(plutil -extract SUFeedURL raw -o - "$src_plist")" ] \
+    || die "TK_TEST_UPDATES_FEED is the production feed: a test build takes its own feed"
+  test_upd=-test
 fi
 : "${TK_SIGN_IDENTITY:?set TK_SIGN_IDENTITY to a codesign identity}"
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || die "needs an arm64 Mac"
@@ -59,7 +81,6 @@ sign() { codesign -f -s "$TK_SIGN_IDENTITY" ${kc[@]+"${kc[@]}"} "$ts" "$@"; }
 . "$repo/packaging/engines-fetch.sh"
 # shellcheck source=packaging/macos/sparkle-fetch.sh
 . "$repo/packaging/macos/sparkle-fetch.sh"
-src_plist=$repo/crates/tunnelkeeper-gui/macos/Info.plist
 # Release bundle engines-<hash>, tarball pinned in packaging/engines.sha256, then its SHA256SUMS
 # (engines-fetch.sh). TK_ENGINES (dev only) is already the Engines dir.
 engines() {
@@ -69,6 +90,7 @@ engines() {
 }
 nfr=
 [ -z "${TK_ENGINES:-}" ] || nfr="; Engines from TK_ENGINES, unpinned: NOT FOR RELEASE"
+[ -z "$test_upd" ] || nfr="$nfr; test update feed + key (TK_TEST_UPDATES_*): NOT FOR RELEASE"
 
 leaf() { # sha256 of the leaf certificate codesign recorded on $1
   local d sum
@@ -151,6 +173,12 @@ if [ -n "${TK_NOTARY_PROFILE:-}" ]; then
     || die "no Sparkle key for TK_SPARKLE_ACCOUNT in the login keychain"
   [ "$got_key" = "$want_key" ] || die "Sparkle key of TK_SPARKLE_ACCOUNT is not SUPublicEDKey in $src_plist"
 fi
+if [ -n "$test_upd" ]; then
+  test_key=$("$sp/bin/generate_keys" --account "$TK_TEST_UPDATES_ACCOUNT" -p) \
+    || die "no Sparkle key for TK_TEST_UPDATES_ACCOUNT in the login keychain"
+  [ "$test_key" != "$(plutil -extract SUPublicEDKey raw -o - "$src_plist")" ] \
+    || die "TK_TEST_UPDATES_ACCOUNT holds the production key: a test build takes a test key"
+fi
 
 log "build (B1: plain cargo build, then tauri bundle only)"
 # tauri build exports MACOSX_DEPLOYMENT_TARGET; with Xcode 27.2 ld any value >= 15.0 breaks proc-macro
@@ -164,8 +192,13 @@ version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$built
 
 rm -rf "$out"; mkdir -p "$out"
 app=$out/Tunnelkeeper.app
-dmg=$out/Tunnelkeeper-$version-arm64$dev.dmg
+dmg=$out/Tunnelkeeper-$version-arm64$dev$test_upd.dmg
 ditto "$built" "$app"
+if [ -n "$test_upd" ]; then
+  log "test update feed + key → Info.plist (TK_TEST_UPDATES_*): NOT FOR RELEASE"
+  plutil -replace SUFeedURL -string "$TK_TEST_UPDATES_FEED" "$app/Contents/Info.plist"
+  plutil -replace SUPublicEDKey -string "$test_key" "$app/Contents/Info.plist"
+fi
 
 log "Engines → Contents/Helpers"
 mkdir -p "$app/Contents/Helpers"
@@ -206,10 +239,15 @@ done
 minos_check "$app"
 "$repo/ci/binary_link_check.sh" "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"
 "$repo/ci/identifier_freeze_check.sh" "$app"
-# Updater settings come from the tracked plist (dmg-check.sh compares feed + key again at release).
+# Updater settings come from the tracked plist (dmg-check.sh compares feed + key again at release);
+# a test build carries its own feed + key and nothing else of its own.
 for k in SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUAllowsAutomaticUpdates; do
-  [ "$(plutil -extract "$k" raw -o - "$app/Contents/Info.plist" 2>/dev/null)" = "$(plutil -extract "$k" raw -o - "$src_plist")" ] \
-    || die "Info.plist $k differs from $src_plist"
+  exp=$(plutil -extract "$k" raw -o - "$src_plist")
+  if [ -n "$test_upd" ]; then
+    case $k in SUFeedURL) exp=$TK_TEST_UPDATES_FEED ;; SUPublicEDKey) exp=$test_key ;; esac
+  fi
+  [ "$(plutil -extract "$k" raw -o - "$app/Contents/Info.plist" 2>/dev/null)" = "$exp" ] \
+    || die "Info.plist $k is not $exp"
 done
 
 if [ -n "${TK_NOTARY_PROFILE:-}" ]; then

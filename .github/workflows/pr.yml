@@ -189,6 +189,8 @@ jobs:
         run: ci/engines_pin_test.sh
       - name: release_appcast_test
         run: ci/release_appcast_test.sh # T63: appcast step, offline (local HTTP, Sparkle + gh stubbed)
+      - name: macos_build_override_test
+        run: ci/macos_build_override_test.sh # T64: test-only update feed + key refusals
       - id: engines
         run: echo "id=engines-$(engines/hash.sh)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
