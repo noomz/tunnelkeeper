@@ -6,6 +6,7 @@
 //! Values (cookies, usernames) are never logged; only their length.
 
 use std::fmt;
+use std::net::Ipv6Addr;
 
 use base64::Engine as _;
 use tunnelkeeper_api::wire::{AnswerValues, PromptInfo, PromptKind};
@@ -57,18 +58,21 @@ impl Server {
             && u.port_or_known_default() == Some(self.port)
     }
 
-    /// The URL whose cookies are read.
-    pub fn url(&self) -> String {
-        if self.port == 443 {
-            format!("https://{}/", self.host)
-        } else {
-            format!("https://{}:{}/", self.host, self.port)
-        }
-    }
-
     /// A cookie of this host only. A parent-domain cookie (`Domain=corp.com`) could be set by any
     /// sibling page of the login flow (an IdP at `idp.corp.com`), so it is not taken.
     fn cookie_domain_ok(&self, domain: &str) -> bool {
+        if let Some(host_v6) = self
+            .host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.parse::<Ipv6Addr>().ok())
+        {
+            let raw = domain
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(domain);
+            return raw.parse::<Ipv6Addr>().ok() == Some(host_v6);
+        }
         domain.eq_ignore_ascii_case(&self.host)
     }
 }
@@ -324,12 +328,12 @@ mod tests {
         ] {
             assert!(Server::parse(bad).is_none(), "{bad}");
         }
-        assert_eq!(
-            Server::parse("https://vpn.example.com/").unwrap().url(),
-            "https://vpn.example.com/"
+        assert!(
+            Server::parse("https://vpn.example.com/")
+                .unwrap()
+                .matches(&u("https://vpn.example.com/acs"))
         );
         let s = server();
-        assert_eq!(s.url(), "https://vpn.example.com:8443/");
         assert!(s.matches(&u("https://vpn.EXAMPLE.com:8443/global-protect/acs")));
         for other in [
             "https://vpn.example.com/acs",
@@ -340,12 +344,33 @@ mod tests {
             assert!(!s.matches(&u(other)), "{other}");
         }
 
+        // IP-literal saml_server (IPv4 and IPv6).
+        let v4 = Server::parse("https://127.0.0.1:8444").unwrap();
+        assert!(v4.matches(&u("https://127.0.0.1:8444/remote/saml/auth_id")));
+        for other in [
+            "https://127.0.0.1/remote/saml/auth_id",
+            "http://127.0.0.1:8444/remote/saml/auth_id",
+            "https://127.0.0.2:8444/remote/saml/auth_id",
+            "https://localhost:8444/remote/saml/auth_id",
+        ] {
+            assert!(!v4.matches(&u(other)), "{other}");
+        }
+        let v6 = Server::parse("https://[::1]:8444").unwrap();
+        assert!(v6.matches(&u("https://[::1]:8444/remote/saml/auth_id")));
+        assert!(!v6.matches(&u("https://[::2]:8444/remote/saml/auth_id")));
+        assert!(!v6.matches(&u("https://127.0.0.1:8444/remote/saml/auth_id")));
+
         // The callback exception holds only from the saml_server page.
         assert!(callback_allowed(
             &s,
             Some(&u("https://vpn.example.com:8443/acs"))
         ));
+        assert!(callback_allowed(
+            &v4,
+            Some(&u("https://127.0.0.1:8444/acs"))
+        ));
         assert!(!callback_allowed(&s, Some(&u("https://idp.example/sso"))));
+        assert!(!callback_allowed(&v4, Some(&u("https://idp.example/sso"))));
         assert!(!callback_allowed(&s, None));
     }
 
@@ -441,7 +466,7 @@ mod tests {
         };
         let t = target(&p).unwrap();
         assert!(t.gp);
-        assert_eq!(t.server.url(), "https://vpn.example.com/");
+        assert!(t.server.matches(&u("https://vpn.example.com/acs")));
         p.fields = vec![f("cookie")];
         assert!(!target(&p).unwrap().gp);
         let mut q = p.clone();
@@ -483,5 +508,56 @@ mod tests {
         assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "P", "fw.example.com.evil")]).is_none());
         assert!(forti_from_cookies(&s, &[c("SVPNCOOKIE", "", "fw.example.com")]).is_none());
         assert!(forti_from_cookies(&s, &jar[..2]).is_none());
+    }
+
+    #[test]
+    fn forti_cookie_from_ip_literal_saml_server() {
+        let c = |name: &str, value: &str, domain: &str| Cookie {
+            name: name.into(),
+            value: Zeroizing::new(value.into()),
+            domain: domain.into(),
+        };
+
+        let v4 = Server::parse("https://127.0.0.1:8444").unwrap();
+        let jar = [
+            c("SVPNCOOKIE", "FROM_IDP", "idp.example"),
+            c("SVPNCOOKIE", "OTHER_IP", "127.0.0.2"),
+            c("SVPNCOOKIE", "LOCALHOST", "localhost"),
+            c("SVPNCOOKIE", "EMPTY_DOMAIN", ""),
+            c("other", "x", "127.0.0.1"),
+            c("SVPNCOOKIE", "GOOD_V4", "127.0.0.1"),
+        ];
+        assert_eq!(
+            forti_from_cookies(&v4, &jar).unwrap().0["cookie"],
+            "SVPNCOOKIE=GOOD_V4"
+        );
+        assert!(forti_from_cookies(&v4, &[c("SVPNCOOKIE", "P", ".127.0.0.1")]).is_none());
+        assert!(forti_from_cookies(&v4, &jar[..5]).is_none());
+
+        let v6 = Server::parse("https://[2001:db8::1]:10443").unwrap();
+        assert_eq!(
+            forti_from_cookies(&v6, &[c("SVPNCOOKIE", "BRACKETED", "[2001:db8::1]")])
+                .unwrap()
+                .0["cookie"],
+            "SVPNCOOKIE=BRACKETED"
+        );
+        assert_eq!(
+            forti_from_cookies(&v6, &[c("SVPNCOOKIE", "BARE", "2001:0DB8::1")])
+                .unwrap()
+                .0["cookie"],
+            "SVPNCOOKIE=BARE"
+        );
+        for bad in [
+            "[2001:db8::2]",
+            "2001:db8::2",
+            "[2001:db8::1",
+            "127.0.0.1",
+            "",
+        ] {
+            assert!(
+                forti_from_cookies(&v6, &[c("SVPNCOOKIE", "P", bad)]).is_none(),
+                "{bad:?}"
+            );
+        }
     }
 }

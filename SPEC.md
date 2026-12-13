@@ -92,7 +92,7 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 
 Order (user 2026-12-10, 2026-12-11, 2026-12-12): T57 T53 T54 T58 T55 T60 T61 T62 T63 T64 T51 T67 T68 T45 T52 T42 T48 T44 T46 T59 T65 T66. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
 
-Done rows (59: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T43 T47 T49 T50 T51 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T67) → [spec/T.done.md](spec/T.done.md).
+Done rows (60: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T43 T47 T49 T50 T51 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T67 T68) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
@@ -104,7 +104,6 @@ Done rows (59: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T1
 | T52 | . | L0 flake (gui): `agent::tests::saml_prompt_without_server_uses_the_form` waited for `Show(p1.2)`, got `Show(p1.1)` first (`agent/tests.rs:504`); hosted l0 ubuntu-24.04-arm, 2026-12-08, 1 failure, passed on re-run and on the run before (same code); likely event-order race in the test rig (an earlier prompt's window event); find cause, no retry/skip | I.ci |
 | T65 | . | GUI update warning says "N Tunnel(s) connected" for every live Tunnel, incl. connecting / needs_input (T64 run: `office` waiting for a password shown as connected); word by state (connected vs still connecting) or neutral; record + reconnect set unchanged; L0 on `warning` | V38,I.api |
 | T66 | . | macOS update errors show Sparkle's own text ("…improperly signed… contact the app developer", T64) → our wording per error kind (signature, download, install), plain words; and run the Restore path live (install fails after Daemon stop → Daemon back + Tunnels reconnect, T61): make Autoupdate fail after ready-to-install in macOS VM | V38,I.pkg |
-| T68 | . | Forti SAML cookie with IP-literal gateway (B53): SAML window reads all its cookies (Tauri `cookies()`, not wry `cookies_for_url`, which drops every cookie of an IP host) and keeps host-only `SVPNCOOKIE` by own `cookie_domain_ok`; L0 with IP-literal `saml_server` (V32); macOS + Linux VM rerun with `127.0.0.1` gateway (Linux untried with IP) | V32,I.profile |
 
 ## §B — bugs
 
