@@ -2,7 +2,7 @@
 
 ## Build and test
 
-You need Rust 1.89 or later. On Ubuntu 24.04 the tray app also needs the packages that `ci/tauri_linux_deps.sh` installs.
+You need Rust 1.90 or later. On Ubuntu 24.04 the tray app also needs the packages that `ci/tauri_linux_deps.sh` installs.
 
 ```sh
 cargo build --workspace --locked
