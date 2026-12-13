@@ -59,6 +59,16 @@ Checks the built-in SAML window: a fresh data store for every login, no JavaScri
 - [ ] Close the window before you finish signing in. Nothing is sent to the Daemon, and the Tunnel does not come up.
 - [ ] In `/Library/Logs/tunnelkeeper/daemon.log`, the cookie and the user name appear only as a length, never as their value.
 
+### Local windows load together
+
+Checks that every local window (prompt, Forget, Move, result, About, status, Settings) loads its own page, whatever other windows are open and whatever was opened or closed before. Run it on macOS and on Linux, in one GUI process (quit and start the app first).
+
+- [ ] Open About, then Settings beside it. Both show their page; neither stays blank or shows "The URL can't be shown".
+- [ ] Close both, then open each again. Each loads.
+- [ ] Connect a Profile from the menu: the status window opens; when it asks for a password, the prompt window opens beside it. Both load.
+- [ ] Start a SAML Profile from the command line (`tunnelkeeper connect <profile>`) and open its SAML window from the menu, before any other window. Then open About and Settings beside it. All three load.
+- [ ] Close every window, open About and Settings again, then the SAML window again. All load.
+
 ### Forget saved credentials
 
 - [ ] "Forget saved credentials…" in the Profile's menu opens a confirm window with a red Forget button. Forget, then check that Keychain Access no longer lists `space.noomz.tunnelkeeper.<profile>`.
