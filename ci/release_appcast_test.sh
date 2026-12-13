@@ -138,12 +138,22 @@ serve() {
 mkdmg "$work/a.dmg" "$v" "$v"
 mkrel "$v" "$work/rel" "$work/a.dmg"
 serve "$v" "$work/a.dmg"
-python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$srv" >"$work/http.log" 2>&1 &
+# The port file appears (by rename) only once the socket listens: no log parsing, no start race.
+# Requests are logged to http.log (stderr) as http.server does.
+python3 -I -u -c '
+import functools, http.server, os, sys
+d, out = sys.argv[1], sys.argv[2]
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=d))
+with open(out + ".tmp", "w") as f:
+    f.write(str(s.server_address[1]))
+os.rename(out + ".tmp", out)
+s.serve_forever()
+' "$srv" "$work/port" >"$work/http.log" 2>&1 &
 srv_pid=$!
 port=
-for _ in $(seq 50); do
-  port=$(sed -n 's/.*port \([0-9][0-9]*\).*/\1/p' "$work/http.log" | head -1)
-  [ -z "$port" ] || break
+for _ in $(seq 300); do # 30 s: a cold hosted runner can take seconds to start python
+  [ ! -s "$work/port" ] || { port=$(cat "$work/port"); break; }
+  kill -0 "$srv_pid" 2>/dev/null || break
   sleep 0.1
 done
 [ -n "$port" ] || { echo "release_appcast_test: HTTP server did not start" >&2; cat "$work/http.log" >&2; exit 2; }
