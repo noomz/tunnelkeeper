@@ -136,21 +136,20 @@ impl Login {
                 );
             });
         } else {
-            // cookies_for_url waits on the main thread: never call it from a handler there.
+            // cookies() waits on the main thread: never call it from a handler there.
+            // Not cookies_for_url: wry's wkwebview filter matches cookie.domain() == url.domain(),
+            // which is None for an IP host and drops every cookie (B53).
             let (me, w) = (self.clone(), w.clone());
             tauri::async_runtime::spawn(async move {
-                let Ok(u) = Url::parse(&me.target.server.url()) else {
-                    return;
-                };
-                let host = me.target.server.url();
-                let jar: Vec<Cookie> = match w.cookies_for_url(u) {
+                let jar: Vec<Cookie> = match w.cookies() {
                     Ok(c) => c
                         .iter()
-                        .map(|c| Cookie {
-                            name: c.name().to_owned(),
-                            value: Zeroizing::new(c.value().to_owned()),
-                            // Host-only cookie: the URL asked for is its host.
-                            domain: c.domain().map_or_else(|| host_of(&host), str::to_owned),
+                        .filter_map(|c| {
+                            Some(Cookie {
+                                name: c.name().to_owned(),
+                                value: Zeroizing::new(c.value().to_owned()),
+                                domain: c.domain()?.to_owned(),
+                            })
                         })
                         .collect(),
                     Err(e) => {
@@ -164,13 +163,6 @@ impl Login {
             });
         }
     }
-}
-
-fn host_of(url: &str) -> String {
-    Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 /// Builds the window on the main thread; `label` is `saml-*`.
