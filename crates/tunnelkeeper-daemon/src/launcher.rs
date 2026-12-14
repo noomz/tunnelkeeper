@@ -38,6 +38,8 @@ pub const STOP_GRACE: Duration = Duration::from_secs(5);
 /// After the process exits, how long its output may take to reach EOF (a
 /// grandchild holding the pipe open must not stall the report).
 const DRAIN: Duration = Duration::from_secs(1);
+/// How often a refused stop signal (`SIGTERM` or `SIGKILL`) is retried.
+const STOP_RETRY: Duration = Duration::from_millis(100);
 /// Longest line logged; the rest is cut.
 const LOG_LINE_MAX: usize = 4096;
 /// Hashes the release build embeds (§C.pkg Engine trust).
@@ -492,6 +494,10 @@ pub fn hook_pipe(spawn: &mut Spawn) -> io::Result<tokio::net::unix::pipe::Receiv
     tokio::net::unix::pipe::Receiver::from_owned_fd(read.into())
 }
 
+/// Test-only signal injection seam (`T42`).
+#[cfg(any(test, feature = "test-engines"))]
+pub type Signaler = Arc<dyn Fn(i32, nix::sys::signal::Signal) -> nix::Result<()> + Send + Sync>;
+
 /// How to run a verified Engine.
 pub struct Spawn {
     pub args: Vec<OsString>,
@@ -510,6 +516,8 @@ pub struct Spawn {
     /// Raw lines for the adapter, all sent before the exit report.
     pub lines: Option<mpsc::UnboundedSender<Line>>,
     pub grace: Duration,
+    #[cfg(any(test, feature = "test-engines"))]
+    pub signaler: Option<Signaler>,
 }
 
 impl Spawn {
@@ -524,6 +532,8 @@ impl Spawn {
             redact,
             lines: None,
             grace: STOP_GRACE,
+            #[cfg(any(test, feature = "test-engines"))]
+            signaler: None,
         }
     }
 }
@@ -608,6 +618,11 @@ impl Verified {
         let pid = child.id().unwrap_or(0);
         let name = file_name(self.engine);
         tracing::info!(engine = name, pid, "Engine started");
+        let killer = Killer {
+            engine: self.engine,
+            #[cfg(any(test, feature = "test-engines"))]
+            signaler: spawn.signaler,
+        };
         let stdin = child.stdin.take();
         let out = child.stdout.take().map(|s| {
             tokio::spawn(pump(
@@ -637,7 +652,7 @@ impl Verified {
         tokio::spawn(supervise(
             child,
             copy,
-            self.engine,
+            killer,
             spawn.grace,
             stop_rx,
             [out, err],
@@ -756,27 +771,85 @@ impl Procs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignalOutcome {
+    Delivered,
+    Exited,
+    Refused,
+}
+
+struct Killer {
+    engine: Engine,
+    #[cfg(any(test, feature = "test-engines"))]
+    signaler: Option<Signaler>,
+}
+
+impl Killer {
+    fn send(&self, child: &Child, sig: nix::sys::signal::Signal) -> SignalOutcome {
+        // Not reaped yet (`child.wait()` has not returned): the pid is ours.
+        let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) else {
+            return SignalOutcome::Exited;
+        };
+        #[cfg(any(test, feature = "test-engines"))]
+        let res = match &self.signaler {
+            Some(signaler) => signaler(pid, sig),
+            None => nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), sig),
+        };
+        #[cfg(not(any(test, feature = "test-engines")))]
+        let res = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), sig);
+        match res {
+            Ok(()) => SignalOutcome::Delivered,
+            Err(nix::errno::Errno::ESRCH) => SignalOutcome::Exited,
+            Err(e) => {
+                tracing::error!(
+                    engine = file_name(self.engine),
+                    pid,
+                    signal = sig.as_str(),
+                    error = %e,
+                    "Engine signal refused"
+                );
+                SignalOutcome::Refused
+            }
+        }
+    }
+}
+
+fn handle_ctl(ctl: Option<Ctl>, child: &Child, killer: &Killer, stop_closed: &mut bool) {
+    match ctl {
+        Some(Ctl::Signal(sig)) => {
+            let _ = killer.send(child, sig);
+        }
+        // Already stopping: keep the existing grace deadline.
+        Some(Ctl::Stop) => {}
+        None => *stop_closed = true,
+    }
+}
+
 async fn supervise(
     mut child: Child,
     copy: Option<PathBuf>,
-    engine: Engine,
+    killer: Killer,
     grace: Duration,
     mut stop: mpsc::UnboundedReceiver<Ctl>,
     pumps: [Option<tokio::task::JoinHandle<()>>; 2],
     exit_tx: watch::Sender<Option<Exit>>,
 ) {
+    let engine = killer.engine;
     let (status, requested) = loop {
         tokio::select! {
             status = child.wait() => break (status, false),
             ctl = stop.recv() => match ctl {
                 Some(Ctl::Signal(sig)) => {
-                    // Not reaped yet (wait() above has not returned): the pid is ours.
-                    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
-                        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), sig);
-                    }
+                    let _ = killer.send(&child, sig);
                 }
                 // A stop request, or every Handle dropped.
-                Some(Ctl::Stop) | None => break (terminate(&mut child, grace).await, true),
+                Some(Ctl::Stop) | None => {
+                    let stop_closed = ctl.is_none();
+                    break (
+                        terminate(&mut child, &killer, grace, &mut stop, stop_closed).await,
+                        true,
+                    );
+                }
             },
         }
     };
@@ -799,18 +872,117 @@ async fn supervise(
     let _ = exit_tx.send(Some(exit));
 }
 
-async fn terminate(child: &mut Child, grace: Duration) -> io::Result<ExitStatus> {
-    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(pid),
-            nix::sys::signal::Signal::SIGTERM,
-        );
+async fn terminate(
+    child: &mut Child,
+    killer: &Killer,
+    grace: Duration,
+    stop: &mut mpsc::UnboundedReceiver<Ctl>,
+    mut stop_closed: bool,
+) -> io::Result<ExitStatus> {
+    use nix::sys::signal::Signal;
+
+    let deadline = tokio::time::Instant::now() + grace;
+    match killer.send(child, Signal::SIGTERM) {
+        SignalOutcome::Exited => return wait_child(child, killer, stop, &mut stop_closed).await,
+        SignalOutcome::Delivered => {
+            if let Some(status) = wait_grace(child, killer, deadline, stop, &mut stop_closed).await
+            {
+                return status;
+            }
+        }
+        SignalOutcome::Refused => {
+            let mut retry_at = tokio::time::Instant::now() + STOP_RETRY;
+            let mut delivered = false;
+            loop {
+                if retry_at >= deadline {
+                    if let Some(status) =
+                        wait_grace(child, killer, deadline, stop, &mut stop_closed).await
+                    {
+                        return status;
+                    }
+                    break;
+                }
+                tokio::select! {
+                    status = child.wait() => return status,
+                    _ = tokio::time::sleep_until(retry_at) => {
+                        match killer.send(child, Signal::SIGTERM) {
+                            SignalOutcome::Delivered => {
+                                delivered = true;
+                                break;
+                            }
+                            SignalOutcome::Exited => {
+                                return wait_child(child, killer, stop, &mut stop_closed).await;
+                            }
+                            SignalOutcome::Refused => {
+                                retry_at = tokio::time::Instant::now() + STOP_RETRY;
+                            }
+                        }
+                    }
+                    ctl = stop.recv(), if !stop_closed => {
+                        handle_ctl(ctl, child, killer, &mut stop_closed);
+                    }
+                }
+            }
+            if delivered
+                && let Some(status) =
+                    wait_grace(child, killer, deadline, stop, &mut stop_closed).await
+            {
+                return status;
+            }
+        }
     }
-    match tokio::time::timeout(grace, child.wait()).await {
-        Ok(status) => status,
-        Err(_) => {
-            child.start_kill()?;
-            child.wait().await
+
+    loop {
+        match killer.send(child, Signal::SIGKILL) {
+            SignalOutcome::Delivered | SignalOutcome::Exited => {
+                return wait_child(child, killer, stop, &mut stop_closed).await;
+            }
+            SignalOutcome::Refused => {
+                let retry_at = tokio::time::Instant::now() + STOP_RETRY;
+                loop {
+                    tokio::select! {
+                        status = child.wait() => return status,
+                        _ = tokio::time::sleep_until(retry_at) => break,
+                        ctl = stop.recv(), if !stop_closed => {
+                            handle_ctl(ctl, child, killer, &mut stop_closed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn wait_grace(
+    child: &mut Child,
+    killer: &Killer,
+    deadline: tokio::time::Instant,
+    stop: &mut mpsc::UnboundedReceiver<Ctl>,
+    stop_closed: &mut bool,
+) -> Option<io::Result<ExitStatus>> {
+    loop {
+        tokio::select! {
+            status = child.wait() => return Some(status),
+            _ = tokio::time::sleep_until(deadline) => return None,
+            ctl = stop.recv(), if !*stop_closed => {
+                handle_ctl(ctl, child, killer, stop_closed);
+            }
+        }
+    }
+}
+
+async fn wait_child(
+    child: &mut Child,
+    killer: &Killer,
+    stop: &mut mpsc::UnboundedReceiver<Ctl>,
+    stop_closed: &mut bool,
+) -> io::Result<ExitStatus> {
+    loop {
+        tokio::select! {
+            status = child.wait() => return status,
+            ctl = stop.recv(), if !*stop_closed => {
+                handle_ctl(ctl, child, killer, stop_closed);
+            }
         }
     }
 }
