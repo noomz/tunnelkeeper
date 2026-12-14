@@ -22,15 +22,22 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 # State dir + Profile store + the DNS fallbacks without systemd-resolved:
 # resolvconf keeps its records + lock in /run/resolvconf (Debian resolvconf,
-# openresolv; openresolv also rewrites /etc/resolv.conf in place), else the
-# Daemon writes resolv.conf in place, only when the file exists and nobody
-# else owns it. B3: strict once blocked Profile store writes. No ProtectKernelTunables (B9: the Daemon writes
+# openresolv; openresolv also rewrites /etc/resolv.conf, potentially by rename
+# with resolv_conf_mv=YES), else the Daemon writes /etc/resolv.conf directly
+# only when nobody else owns it. /etc itself (rather than -/etc/resolv.conf) is
+# listed in ReadWritePaths because a single-file bind mount stays pinned to the
+# old unlinked inode if another program replaces /etc/resolv.conf by rename while
+# a Tunnel is up (B40: restore then hits EROFS). ProtectSystem=strict still keeps
+# /, /usr, /boot, /var, /run, /home, /root read-only outside these paths and
+# StateDirectory/RuntimeDirectory; Engines drop to nobody and the Daemon has no
+# CAP_DAC_OVERRIDE or CAP_SYS_ADMIN. B3: strict once blocked Profile store
+# writes. No ProtectKernelTunables (B9: the Daemon writes
 # /proc/sys/net/ipv6/conf/<tun>/disable_ipv6). No PrivateDevices: needs
 # /dev/net/tun.
 # /run/resolvconf exists before the unit starts: packaged tmpfiles.d/tunnelkeeper.conf, applied at boot by
 # systemd-tmpfiles-setup.service (Before=sysinit.target; default dependencies put this unit after
 # sysinit.target) and at install time by the postinst / pacman's tmpfiles hook.
-ReadWritePaths=/var/lib/tunnelkeeper /etc/tunnelkeeper/profiles -/etc/resolv.conf -/run/resolvconf
+ReadWritePaths=/var/lib/tunnelkeeper /etc/tunnelkeeper/profiles /etc -/run/resolvconf
 # strict makes /tmp read-only; openvpn refuses to start without a writable
 # --tmp-dir (default /tmp). A private /tmp, as the L1 sandbox binds one.
 PrivateTmp=yes

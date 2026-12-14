@@ -88,19 +88,15 @@ fn unit_filesystem_hardening() {
     assert_eq!(
         paths,
         [
-            "/etc/resolv.conf",
+            "/etc",
             "/etc/tunnelkeeper/profiles",
             "/run/resolvconf",
             "/var/lib/tunnelkeeper"
         ]
     );
-    // Only the DNS fallbacks' paths may be missing (no resolvconf, no resolv.conf).
+    // Only /run/resolvconf may be missing when the unit starts (no resolvconf installed).
     for p in rw.split_whitespace() {
-        assert_eq!(
-            p.starts_with('-'),
-            ["-/etc/resolv.conf", "-/run/resolvconf"].contains(&p),
-            "{p}"
-        );
+        assert_eq!(p.starts_with('-'), p == "-/run/resolvconf", "{p}");
     }
     // The Profile store dir exists before ReadWritePaths needs it.
     assert!(get("ConfigurationDirectory").is_some_and(|c| c.starts_with("tunnelkeeper")));
