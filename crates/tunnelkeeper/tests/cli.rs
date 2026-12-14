@@ -168,6 +168,7 @@ fn password_prompt(n: u64, requested_by: u64) -> PromptInfo {
         fields: vec![field("username", false), field("password", true)],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
         expires_in_s: 120,
         requested_by: Some(requested_by),
     }
@@ -753,6 +754,7 @@ async fn saml_non_https_never_answered() {
         fields: vec![field("cookie", true)],
         login_url: Some("http://gw.example.com/remote/saml/start".into()),
         saml_server: None,
+        gp_stage: None,
         expires_in_s: 300,
         requested_by: Some(7),
     };
@@ -1161,6 +1163,7 @@ async fn cert_prompt_accepts_pkcs12() {
         fields: vec![blob("cert"), blob("key")],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
         expires_in_s: 120,
         requested_by: Some(7),
     };
@@ -1330,6 +1333,7 @@ fn psk_prompt(n: u64, requested_by: u64) -> PromptInfo {
         fields: vec![field("psk", true)],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
         expires_in_s: 120,
         requested_by: Some(requested_by),
     }

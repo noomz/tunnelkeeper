@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use tunnelkeeper_api::wire::{PromptField, PromptKind};
+use tunnelkeeper_api::wire::{GpStage, PromptField, PromptKind};
 use tunnelkeeper_platform::LockedBytes;
 use tunnelkeeper_profile::{FortiSsl, Globalprotect};
 use zeroize::Zeroizing;
@@ -545,8 +545,9 @@ pub fn saml_required(line: &str) -> Option<&str> {
     (plain(url) && url.starts_with("https://")).then_some(url)
 }
 
-/// GP SAML cookie names the Client may return (§C.engine T25).
-const GP_SAML_COOKIES: [&str; 2] = ["prelogin-cookie", "portal-userauthcookie"];
+/// GP SAML cookie names the Client may return (§C.engine T25); `token` = CAS callback (T46),
+/// sent by openconnect as the login form field of that name (auth-globalprotect.c:195).
+const GP_SAML_COOKIES: [&str; 3] = ["prelogin-cookie", "portal-userauthcookie", "token"];
 
 /// The `cookie` answer `<name>=<value>` of a `saml` prompt: GP → (`--usergroup`
 /// value, stdin line), Forti → (None, `SVPNCOOKIE=<value>` for the tunnel's
@@ -591,6 +592,7 @@ fn request(kind: PromptKind, fields: Vec<PromptField>, login_url: Option<String>
         fields,
         login_url,
         saml_server: None,
+        gp_stage: None,
     }
 }
 
@@ -634,7 +636,13 @@ pub fn otp_prompt(message: Option<&str>) -> PromptRequest {
 
 /// GP: username (non-secret) + cookie; Forti: cookie only. `saml_server`:
 /// origin of the stage's Target (`Target::origin`), whose cookie the Client takes.
-pub fn saml_prompt(flavor: Flavor, login_url: String, saml_server: String) -> PromptRequest {
+/// GP: `at_gateway` → `gp_stage` (T46: the GUI's own prelogin path).
+pub fn saml_prompt(
+    flavor: Flavor,
+    login_url: String,
+    saml_server: String,
+    at_gateway: bool,
+) -> PromptRequest {
     let mut fields = Vec::new();
     if flavor == Flavor::Gp {
         fields.push(field("username", false, false, false));
@@ -642,6 +650,13 @@ pub fn saml_prompt(flavor: Flavor, login_url: String, saml_server: String) -> Pr
     fields.push(field("cookie", true, true, false));
     let mut req = request(PromptKind::Saml, fields, Some(login_url));
     req.saml_server = Some(saml_server);
+    if flavor == Flavor::Gp {
+        req.gp_stage = Some(if at_gateway {
+            GpStage::Gateway
+        } else {
+            GpStage::Portal
+        });
+    }
     req
 }
 
@@ -887,8 +902,9 @@ impl Classifier {
 }
 
 /// Cookie-ish names whose value is redacted wherever it shows.
-const COOKIE_KEYS: [&str; 5] = [
+const COOKIE_KEYS: [&str; 6] = [
     "SVPNCOOKIE",
+    "token",
     "portal-prelogonuserauthcookie",
     "portal-userauthcookie",
     "prelogin-cookie",

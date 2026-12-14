@@ -24,6 +24,11 @@ enum Ev {
     Show(PromptId),
     Saml(PromptId, String),
     Close(PromptId),
+    /// T46: a browser login started for this prompt (its network task is faked).
+    Start(PromptId, bool),
+    Browser(PromptId),
+    CloseBrowser(PromptId),
+    OpenUrl(String),
 }
 
 /// Status windows and "Connecting" notes (T55), kept apart from `Ev` so the older tests keep
@@ -70,6 +75,20 @@ impl Ui for FakeUi {
     }
     fn close_prompt(&self, id: &PromptId) {
         let _ = self.ev.send(Ev::Close(id.clone()));
+    }
+    fn show_browser(&self, id: &PromptId) {
+        let _ = self.ev.send(Ev::Browser(id.clone()));
+    }
+    fn close_browser(&self, id: &PromptId) {
+        let _ = self.ev.send(Ev::CloseBrowser(id.clone()));
+    }
+    fn open_url(&self, url: &url::Url) -> bool {
+        let _ = self.ev.send(Ev::OpenUrl(url.to_string()));
+        !url.as_str().contains("no-opener")
+    }
+    fn start_browser(&self, job: crate::browser::Job) -> crate::browser::Running {
+        let _ = self.ev.send(Ev::Start(job.prompt, job.target.gp));
+        crate::browser::Running::default()
     }
 }
 
@@ -1244,4 +1263,242 @@ async fn live_tunnels_distinguishes_connected_and_connecting() {
     })
     .collect::<Vec<_>>();
     assert_eq!(live, expected);
+}
+
+// ---- T46: browser-first SAML (V46) ----
+
+fn gp_saml(n: u64, tunnel: u64) -> PromptInfo {
+    let mut p = saml(n, Some("https://vpn.example.com"));
+    p.tunnel = TunnelId::new(1, tunnel);
+    p.gp_stage = Some(tunnelkeeper_api::wire::GpStage::Portal);
+    p
+}
+
+fn cas(user: &str, token: &str) -> Cmd {
+    Cmd::Callback(Zeroizing::new(format!("cas-as=1&un={user}&token={token}")))
+}
+
+const IDP: &str = "https://idp.example/sso?SAMLRequest=x";
+
+/// Starts the browser login of an own GP SAML prompt and lets its task "open" the IdP page.
+async fn waiting_in_browser(rig: &mut Rig, d: &mut Peer) -> PromptId {
+    let id = rig.own(d, gp_saml(2, 1)).await;
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), true));
+    rig.tx
+        .send(Cmd::Browser(
+            id.clone(),
+            browser::Step::Open(Url::parse(IDP).unwrap()),
+        ))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::OpenUrl(IDP.into()));
+    assert_eq!(rig.ev().await, Ev::Browser(id.clone()));
+    id
+}
+
+async fn browser_state(rig: &Rig, id: &PromptId) -> Option<browser::State> {
+    let (tx, rx) = oneshot::channel();
+    rig.tx.send(Cmd::BrowserView(id.clone(), tx)).unwrap();
+    rx.await.unwrap().map(|v| v.state)
+}
+
+/// V46: a callback answers only the one prompt this GUI sent the browser for, while it is open;
+/// any other callback goes nowhere, and a second SAML prompt gets the built-in window.
+#[tokio::test]
+async fn browser_callback_binding() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+
+    // Nothing waits: dropped, nothing reaches the Daemon.
+    rig.tx.send(cas("eve", "EVIL")).unwrap();
+    d.quiet().await;
+
+    let id = rig.own(&mut d, gp_saml(2, 1)).await;
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), true));
+    // Still starting: the browser was not sent anywhere yet.
+    rig.tx.send(cas("eve", "EVIL")).unwrap();
+    d.quiet().await;
+    rig.tx
+        .send(Cmd::Browser(
+            id.clone(),
+            browser::Step::Open(Url::parse(IDP).unwrap()),
+        ))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::OpenUrl(IDP.into()));
+    assert_eq!(rig.ev().await, Ev::Browser(id.clone()));
+    assert_eq!(
+        browser_state(&rig, &id).await,
+        Some(browser::State::Waiting)
+    );
+
+    // A second SAML prompt meanwhile: built-in window, never a second browser login.
+    d.event(Event::Tunnel(tunnel(2, "lab", TunnelState::Connecting)))
+        .await;
+    let other = rig.raise(&mut d, gp_saml(3, 2)).await;
+    rig.tx.send(Cmd::OpenPrompt(other.clone())).unwrap();
+    loop {
+        match rig.ev().await {
+            Ev::Saml(p, _) if p == other => break,
+            Ev::Note(_) => {}
+            e => panic!("second SAML prompt: {e:?}"),
+        }
+    }
+
+    rig.tx.send(cas("ann%40corp.example", "T0K")).unwrap();
+    let got = d.accept_answer().await;
+    assert_eq!(got.0["cookie"], "token=T0K");
+    assert_eq!(got.0["username"], "ann@corp.example");
+    assert_eq!(rig.ev().await, Ev::Close(id.clone()));
+
+    // Answered: a replayed callback goes nowhere.
+    rig.tx.send(cas("ann", "T0K")).unwrap();
+    d.quiet().await;
+}
+
+/// The Gateway says the browser login failed: the window says so, the prompt stays; a stale
+/// step of the stopped login is ignored; Try again starts a fresh one.
+#[tokio::test]
+async fn browser_failed_callback_and_retry() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = waiting_in_browser(&mut rig, &mut d).await;
+    let failed = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        "<saml-auth-status>-1</saml-auth-status><saml-username>ann</saml-username>",
+    );
+    rig.tx.send(Cmd::Callback(Zeroizing::new(failed))).unwrap();
+    assert_eq!(rig.ev().await, Ev::Browser(id.clone()));
+    assert_eq!(browser_state(&rig, &id).await, Some(browser::State::Failed));
+    d.quiet().await;
+
+    rig.tx
+        .send(Cmd::BrowserAction(id.clone(), browser::Action::Again))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), true));
+    assert_eq!(
+        browser_state(&rig, &id).await,
+        Some(browser::State::Starting)
+    );
+}
+
+/// Open browser again while waiting: the same page, the same login (no second task, so Forti's
+/// 8020 listener is never bound twice).
+#[tokio::test]
+async fn browser_again_while_waiting_reopens_the_page() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = waiting_in_browser(&mut rig, &mut d).await;
+    rig.tx
+        .send(Cmd::BrowserAction(id.clone(), browser::Action::Again))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::OpenUrl(IDP.into()));
+    assert_eq!(
+        browser_state(&rig, &id).await,
+        Some(browser::State::Waiting)
+    );
+    // The login still answers its callback.
+    rig.tx.send(cas("ann", "T1")).unwrap();
+    assert_eq!(d.accept_answer().await.0["cookie"], "token=T1");
+}
+
+/// "Sign in here instead" and a task that finds no browser flow both end in the built-in window;
+/// Not now stops the login, and its callback is then dropped.
+#[tokio::test]
+async fn browser_falls_back_to_the_window() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = waiting_in_browser(&mut rig, &mut d).await;
+    rig.tx
+        .send(Cmd::BrowserAction(id.clone(), browser::Action::Window))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::CloseBrowser(id.clone()));
+    assert!(matches!(rig.ev().await, Ev::Saml(p, _) if p == id));
+    assert_eq!(browser_state(&rig, &id).await, None);
+    rig.tx.send(cas("ann", "T")).unwrap();
+    d.quiet().await;
+
+    // No browser flow offered (task step Window).
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own(&mut d, gp_saml(2, 1)).await;
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), true));
+    rig.tx
+        .send(Cmd::Browser(id.clone(), browser::Step::Window))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::CloseBrowser(id.clone()));
+    assert!(matches!(rig.ev().await, Ev::Saml(p, _) if p == id));
+
+    // Not now.
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = waiting_in_browser(&mut rig, &mut d).await;
+    rig.tx
+        .send(Cmd::BrowserAction(id.clone(), browser::Action::NotNow))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::CloseBrowser(id.clone()));
+    rig.tx.send(cas("ann", "T")).unwrap();
+    d.quiet().await;
+}
+
+/// V36: a wrong server key stops the login; neither Try again nor the built-in window are offered.
+#[tokio::test]
+async fn browser_key_mismatch_stays_stopped() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let id = rig.own(&mut d, gp_saml(2, 1)).await;
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), true));
+    rig.tx
+        .send(Cmd::Browser(id.clone(), browser::Step::KeyMismatch))
+        .unwrap();
+    assert_eq!(rig.ev().await, Ev::Browser(id.clone()));
+    for a in [browser::Action::Again, browser::Action::Window] {
+        rig.tx.send(Cmd::BrowserAction(id.clone(), a)).unwrap();
+    }
+    assert_eq!(
+        browser_state(&rig, &id).await,
+        Some(browser::State::KeyMismatch)
+    );
+    rig.tx.send(cas("ann", "T")).unwrap();
+    d.quiet().await;
+    // Nothing else was shown meanwhile.
+    assert!(rig.ev.try_recv().is_err());
+}
+
+/// Forti: the task's `SVPNCOOKIE` answers the prompt; a prompt closed by its deadline drops the
+/// login, and a late step of it does nothing.
+#[tokio::test]
+async fn forti_browser_answer_and_expiry() {
+    let mut rig = Rig::new();
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let mut p = prompt(2, 1, Some(7), vec![field("cookie", true, true)]);
+    p.kind = tunnelkeeper_api::wire::PromptKind::Saml;
+    p.login_url = Some("https://gw.example.com/remote/saml/start".into());
+    p.saml_server = Some("https://gw.example.com".into());
+    let id = rig.own(&mut d, p.clone()).await;
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), false));
+    let mut a = AnswerValues::default();
+    a.0.insert("cookie".into(), "SVPNCOOKIE=S1".into());
+    rig.tx
+        .send(Cmd::Browser(id.clone(), browser::Step::Answer(a)))
+        .unwrap();
+    assert_eq!(d.accept_answer().await.0["cookie"], "SVPNCOOKIE=S1");
+    assert_eq!(rig.ev().await, Ev::Close(id));
+
+    let mut p2 = p;
+    p2.id = PromptId::new(1, 3);
+    let id = rig.raise(&mut d, p2).await;
+    rig.tx.send(Cmd::OpenPrompt(id.clone())).unwrap();
+    assert_eq!(rig.ev().await, Ev::Start(id.clone(), false));
+    d.event(Event::PromptClosed {
+        id: id.clone(),
+        outcome: PromptOutcome::Timeout,
+        by: None,
+    })
+    .await;
+    assert_eq!(rig.ev().await, Ev::Close(id.clone()));
+    let mut a = AnswerValues::default();
+    a.0.insert("cookie".into(), "SVPNCOOKIE=late".into());
+    rig.tx
+        .send(Cmd::Browser(id.clone(), browser::Step::Answer(a)))
+        .unwrap();
+    d.quiet().await;
 }

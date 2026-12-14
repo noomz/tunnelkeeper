@@ -503,7 +503,7 @@ impl Actor {
             (Some(name), true) => s.target.gateway_stage(name).origin(),
             _ => s.target.origin(),
         };
-        let req = codec::saml_prompt(s.target.flavor, url, server);
+        let req = codec::saml_prompt(s.target.flavor, url, server, at_gateway);
         self.report(id, EngineEvent::Prompt(req));
     }
 

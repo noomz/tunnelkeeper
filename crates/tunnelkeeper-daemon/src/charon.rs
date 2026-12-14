@@ -303,6 +303,7 @@ fn psk_prompt() -> PromptRequest {
         fields: vec![field("psk", true)],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     }
 }
 
@@ -315,6 +316,7 @@ fn creds_prompt(ike: Ike) -> PromptRequest {
         fields: vec![field("username", false), field("password", true)],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     }
 }
 

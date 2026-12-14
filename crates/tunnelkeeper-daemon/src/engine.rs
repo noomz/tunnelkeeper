@@ -7,7 +7,7 @@ use std::future::Future;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
-use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptField, PromptKind, TunnelId};
+use tunnelkeeper_api::wire::{AnswerValues, Engine, GpStage, PromptField, PromptKind, TunnelId};
 
 use crate::charon::Charon;
 use crate::openconnect::Openconnect;
@@ -55,6 +55,8 @@ pub struct PromptRequest {
     pub login_url: Option<String>,
     /// SAML only: https origin whose cookie is wanted (§C.api T32).
     pub saml_server: Option<String>,
+    /// GP SAML only: the stage that asked (T46).
+    pub gp_stage: Option<GpStage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

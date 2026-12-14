@@ -183,6 +183,8 @@ pub struct FortiSsl {
     pub client_cert: bool,
     /// SAML login: the Client returns the `SVPNCOOKIE`; no password prompt.
     pub saml: bool,
+    /// SAML in the default browser (T46): the Gateway redirects to `127.0.0.1:8020`. Needs `saml`.
+    pub saml_browser: bool,
 }
 
 impl Profile {
@@ -490,6 +492,10 @@ fn forti_ssl(t: &Table, errs: &mut Errors) -> Option<FortiSsl> {
     let server_cert_sha256 = cert_pin(&mut f, errs);
     let client_cert = f.bool("client_cert", errs).unwrap_or(false);
     let saml = f.bool("saml", errs).unwrap_or(false);
+    let saml_browser = f.bool("saml_browser", errs).unwrap_or(false);
+    if saml_browser && !saml {
+        errs.add(join(path, "saml_browser"), "needs saml = true");
+    }
     f.finish(errs);
     Some(FortiSsl {
         gateway: gateway?,
@@ -497,5 +503,6 @@ fn forti_ssl(t: &Table, errs: &mut Errors) -> Option<FortiSsl> {
         server_cert_sha256,
         client_cert,
         saml,
+        saml_browser,
     })
 }

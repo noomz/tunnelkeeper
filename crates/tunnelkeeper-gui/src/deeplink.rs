@@ -1,10 +1,11 @@
-//! T5 spike: `globalprotectcallback:` URLs the OS hands to the GUI (§C.gui, GP browser-first SAML).
-//! T46 turns a callback into a cookie submit; until then the GUI only records that one arrived.
-//! A real callback payload carries the GP prelogin cookie, so only probe nonces are recorded verbatim.
+//! `globalprotectcallback:` URLs the OS hands to the GUI (§C.gui; T5 spike, T46 browser-first SAML).
+//! A real callback goes to the agent, which answers the one waiting browser login with it or drops
+//! it (V46). Its payload carries the GP prelogin cookie, so only probe nonces are logged verbatim.
 
 use std::io::Write;
 
 use tauri::{AppHandle, Manager, Runtime};
+use zeroize::Zeroizing;
 
 pub const GP_CALLBACK_SCHEME: &str = "globalprotectcallback";
 const PROBE_PREFIX: &str = "tk-probe-";
@@ -47,6 +48,29 @@ impl Received {
             Received::GpCallback { payload_len } => format!("gp_callback len={payload_len}"),
             Received::Other => "other_scheme".to_owned(),
         }
+    }
+}
+
+/// The payload of a real GP callback (not a probe): what the agent binds (V46).
+pub fn callback_payload(url: &str) -> Option<Zeroizing<String>> {
+    match classify(url) {
+        Received::GpCallback { .. } => {
+            let (_, rest) = url.split_once(':')?;
+            Some(Zeroizing::new(rest.trim_start_matches('/').to_owned()))
+        }
+        Received::Probe(_) | Received::Other => None,
+    }
+}
+
+/// Linux cold launch with a callback in argv (V46): this GUI has no browser login waiting, so the
+/// callback is dropped; re-exec without arguments so `/proc/<pid>/cmdline` stops showing it.
+/// Returns only on failure.
+#[cfg(target_os = "linux")]
+pub fn reexec_without_argv() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe).exec(),
+        Err(e) => e,
     }
 }
 
@@ -97,6 +121,15 @@ mod tests {
         assert!(matches!(tricky, Received::GpCallback { .. }));
         assert!(!tricky.log_line().contains("secret"));
         assert_eq!(classify("https://example.com/x"), Received::Other);
+        // Only real callbacks reach the agent; probes and other schemes never do.
+        assert_eq!(
+            callback_payload("globalprotectcallback://cas-as=1&un=a&token=t")
+                .as_deref()
+                .map(String::as_str),
+            Some("cas-as=1&un=a&token=t")
+        );
+        assert!(callback_payload("globalprotectcallback:tk-probe-abc123").is_none());
+        assert!(callback_payload("https://example.com/x").is_none());
         assert_eq!(classify("no-scheme"), Received::Other);
     }
 

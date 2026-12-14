@@ -90,6 +90,7 @@ impl Broker {
             fields: req.fields,
             login_url: req.login_url,
             saml_server: req.saml_server,
+            gp_stage: req.gp_stage,
             expires_in_s: ttl.as_secs() as u32,
             requested_by,
         };

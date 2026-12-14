@@ -94,6 +94,7 @@ async fn sigterm_teardown() {
         }],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     };
     h.event(&d, EngineEvent::Prompt(password)).await;
     assert_eq!(h.info(&d).await.state, TunnelState::NeedsInput);

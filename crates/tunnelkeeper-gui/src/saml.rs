@@ -3,13 +3,15 @@
 //! The window loads the IdP pages of a SAML prompt. What it may load, and where a cookie may
 //! come from, is decided here: https only, one exception (a `globalprotectcallback:` redirect,
 //! taken as a result, never loaded), and results only from the prompt's `saml_server` origin.
+//! Browser-first (T46, V46): the GUI's own GP prelogin and the Forti `127.0.0.1:8020` redirect are
+//! parsed here too; which prompt a browser result may answer is the agent's rule.
 //! Values (cookies, usernames) are never logged; only their length.
 
 use std::fmt;
 use std::net::Ipv6Addr;
 
 use base64::Engine as _;
-use tunnelkeeper_api::wire::{AnswerValues, PromptInfo, PromptKind};
+use tunnelkeeper_api::wire::{AnswerValues, GpStage, PromptInfo, PromptKind};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -48,6 +50,21 @@ impl Server {
             host: u.host_str()?.to_ascii_lowercase(),
             port: u.port_or_known_default()?,
         })
+    }
+
+    /// `https://host[:port]<path>` on this origin; `path` starts with `/`, may hold a query.
+    pub fn url(&self, path: &str) -> Option<Url> {
+        let port = if self.port == 443 {
+            String::new()
+        } else {
+            format!(":{}", self.port)
+        };
+        Url::parse(&format!("https://{}{port}{path}", self.host)).ok()
+    }
+
+    /// The host as the user knows it (window text).
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// Same origin: https, same host (case-insensitive), same port.
@@ -218,20 +235,186 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `globalprotectcallback:` payload = base64 of the HTML-comment form. The caller checked
-/// `callback_allowed`.
-pub fn gp_from_callback(payload: &str) -> Option<GpResult> {
+/// What a `globalprotectcallback:` payload says.
+#[derive(Debug)]
+pub enum Callback {
+    Ok(GpResult),
+    /// The Gateway says the login failed (`saml-auth-status` ≠ 1, CAS `cas-as` ≠ 1).
+    Failed,
+    /// Not a GP result at all.
+    Invalid,
+}
+
+/// `globalprotectcallback:` payload: base64 of the HTML-comment form, or CAS
+/// `cas-as=1&un=<user>&token=<t>` (T46; may arrive percent-encoded whole) → `cookie` = `token=<t>`.
+/// Where it came from is the caller's check (`callback_allowed`, or V46 binding).
+pub fn gp_callback(payload: &str) -> Callback {
     if payload.len() > DOC_MAX {
+        return Callback::Invalid;
+    }
+    let Some(p) = percent_decode(payload).map(Zeroizing::new) else {
+        return Callback::Invalid;
+    };
+    let p = p.trim();
+    if p.starts_with("cas-as=") {
+        return cas(p);
+    }
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(p)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(p))
+        .ok()
+        .map(Zeroizing::new);
+    let Some(doc) = raw.and_then(|r| String::from_utf8(r.to_vec()).ok().map(Zeroizing::new)) else {
+        return Callback::Invalid;
+    };
+    if tag(&doc, "saml-auth-status").is_some_and(|s| s.trim() != "1") {
+        return Callback::Failed;
+    }
+    gp_fields(|name| tag(&doc, name)).map_or(Callback::Invalid, Callback::Ok)
+}
+
+fn cas(query: &str) -> Callback {
+    let mut status = None;
+    let mut username = None;
+    let mut token = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "cas-as" => status = Some(v.into_owned()),
+            "un" => username = Some(v.trim().to_owned()),
+            "token" => token = Some(Zeroizing::new(v.trim().to_owned())),
+            _ => {}
+        }
+    }
+    if status.as_deref() != Some("1") {
+        return Callback::Failed;
+    }
+    match (username, token) {
+        (Some(u), Some(t)) if username_ok(&u) && value_ok(&t) => Callback::Ok(GpResult {
+            cookie_name: "token",
+            value: t,
+            username: u,
+        }),
+        _ => Callback::Invalid,
+    }
+}
+
+/// The built-in window's callback (T32): a result or nothing.
+pub fn gp_from_callback(payload: &str) -> Option<GpResult> {
+    match gp_callback(payload) {
+        Callback::Ok(r) => Some(r),
+        Callback::Failed | Callback::Invalid => None,
+    }
+}
+
+// ---- browser-first (T46, V46) ----
+
+/// `clientos` as openconnect sends it (auth-globalprotect.c `gpst_os_name`).
+const GP_CLIENTOS: &str = if cfg!(target_os = "macos") {
+    "Mac"
+} else {
+    "Linux"
+};
+
+/// Form body of the GUI's own GP prelogin: asks for the default-browser flow.
+pub const GP_PRELOGIN_BODY: &str = "ipv6-support=yes&default-browser=4&cas-support=yes";
+
+/// The GP prelogin URL of a stage on the prompt's `saml_server`.
+pub fn gp_prelogin_url(server: &Server, stage: GpStage) -> Option<Url> {
+    let dir = match stage {
+        GpStage::Portal => "global-protect",
+        GpStage::Gateway => "ssl-vpn",
+    };
+    server.url(&format!(
+        "/{dir}/prelogin.esp?tmp=tmp&clientVer=4100&clientos={GP_CLIENTOS}"
+    ))
+}
+
+/// What the GP prelogin reply offers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Prelogin {
+    /// `saml-default-browser=yes`, REDIRECT binding: the https IdP URL for the browser.
+    Browser(Url),
+    /// Anything else (no browser flag, POST binding, error status, not SAML): built-in window.
+    NotOffered,
+}
+
+pub fn gp_prelogin(xml: &str) -> Prelogin {
+    if xml.len() > DOC_MAX {
+        return Prelogin::NotOffered;
+    }
+    let field = |name| tag(xml, name).map(|s| s.trim().to_owned());
+    let offered = field("status").is_some_and(|s| s.eq_ignore_ascii_case("success"))
+        && field("saml-default-browser").is_some_and(|s| s.eq_ignore_ascii_case("yes"))
+        && field("saml-auth-method").is_some_and(|s| s.eq_ignore_ascii_case("redirect"));
+    if !offered {
+        return Prelogin::NotOffered;
+    }
+    field("saml-request")
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .and_then(|raw| String::from_utf8(raw).ok())
+        .and_then(|s| Url::parse(s.trim()).ok())
+        .filter(|u| u.scheme() == "https")
+        .map_or(Prelogin::NotOffered, Prelogin::Browser)
+}
+
+/// Forti: the prompt's `login_url` (`/remote/saml/start[?realm=]`) with `redirect=1`, which makes
+/// the Gateway end the login at `http://127.0.0.1:8020/?id=<id>`.
+pub fn forti_browser_url(login_url: &Url) -> Url {
+    let mut u = login_url.clone();
+    u.query_pairs_mut().append_pair("redirect", "1");
+    u
+}
+
+/// Forti: where the GUI trades the browser's `id` for `SVPNCOOKIE`.
+pub fn forti_auth_id_url(server: &Server, id: &str) -> Option<Url> {
+    let mut u = server.url("/remote/saml/auth_id")?;
+    u.query_pairs_mut().append_pair("id", id);
+    Some(u)
+}
+
+/// The id of a request to the local 8020 listener: `GET /?id=<id> HTTP/1.x`. None = any other.
+pub fn forti_local_id(head: &str) -> Option<Zeroizing<String>> {
+    let line = head.lines().next()?;
+    let mut parts = line.split(' ');
+    let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if method != "GET" || !version.starts_with("HTTP/1.") || parts.next().is_some() {
         return None;
     }
-    let p = Zeroizing::new(percent_decode(payload)?);
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(p.trim())
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(p.trim()))
-        .ok()
-        .map(Zeroizing::new)?;
-    let doc = Zeroizing::new(String::from_utf8(raw.to_vec()).ok()?);
-    gp_fields(|name| tag(&doc, name))
+    let u = Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
+    if !target.starts_with('/') || u.path() != "/" {
+        return None;
+    }
+    let id = u
+        .query_pairs()
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| Zeroizing::new(v.into_owned()))?;
+    (value_ok(&id) && id.len() <= 1024).then_some(id)
+}
+
+/// Forti `auth_id` reply `Set-Cookie` headers → `SVPNCOOKIE` of the Gateway host only (no
+/// `Domain` attribute, or one naming this host).
+pub fn forti_from_set_cookie<'a>(
+    server: &Server,
+    headers: impl IntoIterator<Item = &'a str>,
+) -> Option<AnswerValues> {
+    headers.into_iter().find_map(|h| {
+        let mut attrs = h.split(';');
+        let (name, value) = attrs.next()?.split_once('=')?;
+        if name.trim() != FORTI_COOKIE || !value_ok(value.trim()) {
+            return None;
+        }
+        let host_only = attrs.all(|a| match a.split_once('=') {
+            Some((k, d)) if k.trim().eq_ignore_ascii_case("domain") => {
+                server.cookie_domain_ok(d.trim().trim_start_matches('.'))
+            }
+            _ => true,
+        });
+        host_only.then(|| {
+            let mut a = AnswerValues::default();
+            a.0.insert("cookie".into(), format!("{FORTI_COOKIE}={}", value.trim()));
+            a
+        })
+    })
 }
 
 /// What the built-in window opens for a SAML prompt.
@@ -241,6 +424,8 @@ pub struct Target {
     pub server: Server,
     /// GP: the answer needs `username` (from `saml-username`); Forti: `cookie` only.
     pub gp: bool,
+    /// GP: the stage that asked (T46: own prelogin path). None from older Daemons.
+    pub stage: Option<GpStage>,
 }
 
 /// The built-in window for a prompt, when it may open one: SAML, https `login_url`, a valid
@@ -256,6 +441,7 @@ pub fn target(p: &PromptInfo) -> Option<Target> {
         login_url,
         server: Server::parse(p.saml_server.as_deref()?)?,
         gp: p.fields.iter().any(|f| f.name == "username"),
+        stage: p.gp_stage,
     })
 }
 
@@ -461,6 +647,7 @@ mod tests {
             fields: vec![f("username"), f("cookie")],
             login_url: Some("https://idp.example/sso".into()),
             saml_server: Some("https://vpn.example.com".into()),
+            gp_stage: None,
             expires_in_s: 300,
             requested_by: None,
         };
@@ -559,5 +746,172 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    fn server(s: &str) -> Server {
+        Server::parse(s).unwrap()
+    }
+
+    fn b64(s: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(s)
+    }
+
+    #[test]
+    fn origin_urls() {
+        let s = server("https://VPN.example.com");
+        assert_eq!(
+            gp_prelogin_url(&s, GpStage::Portal).unwrap().as_str(),
+            format!(
+                "https://vpn.example.com/global-protect/prelogin.esp?tmp=tmp&clientVer=4100&clientos={GP_CLIENTOS}"
+            )
+        );
+        let s = server("https://gw.example.com:4443/");
+        assert!(
+            gp_prelogin_url(&s, GpStage::Gateway)
+                .unwrap()
+                .as_str()
+                .starts_with("https://gw.example.com:4443/ssl-vpn/prelogin.esp?")
+        );
+        let s = server("https://[2001:db8::1]:10443");
+        assert_eq!(
+            forti_auth_id_url(&s, "a b&c").unwrap().as_str(),
+            "https://[2001:db8::1]:10443/remote/saml/auth_id?id=a+b%26c"
+        );
+        let start = Url::parse("https://gw.example.com/remote/saml/start?realm=staff").unwrap();
+        assert_eq!(
+            forti_browser_url(&start).as_str(),
+            "https://gw.example.com/remote/saml/start?realm=staff&redirect=1"
+        );
+    }
+
+    #[test]
+    fn gp_prelogin_reply() {
+        let idp = "https://idp.example.com/sso?SAMLRequest=abc";
+        let reply = |browser: &str, method: &str, req: &str| {
+            format!(
+                "<prelogin-response><status>Success</status><saml-auth-method>{method}</saml-auth-method>\
+                 <saml-request>{req}</saml-request><saml-default-browser>{browser}</saml-default-browser></prelogin-response>"
+            )
+        };
+        assert_eq!(
+            gp_prelogin(&reply("yes", "REDIRECT", &b64(idp))),
+            Prelogin::Browser(Url::parse(idp).unwrap())
+        );
+        for (b, m, r) in [
+            ("no", "REDIRECT", b64(idp)),
+            ("yes", "POST", b64("<html><form></form></html>")),
+            ("yes", "REDIRECT", b64("http://idp.example.com/plain")),
+            ("yes", "REDIRECT", b64("javascript:alert(1)")),
+            ("yes", "REDIRECT", "%%%".into()),
+        ] {
+            assert_eq!(
+                gp_prelogin(&reply(b, m, &r)),
+                Prelogin::NotOffered,
+                "{b} {m} {r}"
+            );
+        }
+        assert_eq!(
+            gp_prelogin(
+                "<prelogin-response><status>Error</status><saml-default-browser>yes</saml-default-browser></prelogin-response>"
+            ),
+            Prelogin::NotOffered
+        );
+    }
+
+    #[test]
+    fn gp_callback_forms() {
+        let ok = b64(
+            "<html><!-- <saml-auth-status>1</saml-auth-status><prelogin-cookie>PC</prelogin-cookie><saml-username>ann</saml-username> --></html>",
+        );
+        let Callback::Ok(r) = gp_callback(&ok) else {
+            panic!()
+        };
+        assert_eq!(r.answer().0["cookie"], "prelogin-cookie=PC");
+        assert_eq!(r.answer().0["username"], "ann");
+
+        let failed =
+            b64("<saml-auth-status>-1</saml-auth-status><saml-username>ann</saml-username>");
+        assert!(matches!(gp_callback(&failed), Callback::Failed));
+
+        let Callback::Ok(r) = gp_callback("cas-as=1&un=ann%40corp.example&token=T0K") else {
+            panic!()
+        };
+        assert_eq!(r.answer().0["cookie"], "token=T0K");
+        assert_eq!(r.answer().0["username"], "ann@corp.example");
+        // Whole payload percent-encoded (gpauth sees both).
+        assert!(matches!(
+            gp_callback("cas-as%3D1%26un%3Dann%26token%3DT0K"),
+            Callback::Ok(_)
+        ));
+        assert!(matches!(
+            gp_callback("cas-as=0&un=ann&token=T"),
+            Callback::Failed
+        ));
+        for bad in [
+            "cas-as=1&un=ann",
+            "cas-as=1&token=T",
+            "cas-as=1&un=ann&token=a;b",
+            "not-base64!",
+            "",
+        ] {
+            assert!(matches!(gp_callback(bad), Callback::Invalid), "{bad}");
+        }
+        // Debug never shows the values.
+        let Callback::Ok(r) = gp_callback("cas-as=1&un=ann&token=SECRET") else {
+            panic!()
+        };
+        assert!(!format!("{r:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn forti_local_requests() {
+        let id = |h: &str| forti_local_id(h).map(|z| z.to_string());
+        assert_eq!(
+            id("GET /?id=abc123 HTTP/1.1\r\nHost: 127.0.0.1:8020\r\n\r\n").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            id("GET /?x=1&id=a%2Bb HTTP/1.0\r\n").as_deref(),
+            Some("a+b")
+        );
+        for bad in [
+            "POST /?id=abc HTTP/1.1",
+            "GET /favicon.ico HTTP/1.1",
+            "GET /other?id=abc HTTP/1.1",
+            "GET /?id= HTTP/1.1",
+            "GET /?id=a;b HTTP/1.1",
+            "GET http://evil/?id=abc HTTP/1.1",
+            "GET /?id=abc HTTP/1.1 extra",
+            "",
+        ] {
+            assert_eq!(id(bad), None, "{bad}");
+        }
+        assert_eq!(id(&format!("GET /?id={} HTTP/1.1", "a".repeat(1025))), None);
+    }
+
+    #[test]
+    fn forti_set_cookie() {
+        let s = server("https://gw.example.com");
+        let take = |hs: &[&str]| {
+            forti_from_set_cookie(&s, hs.iter().copied()).map(|a| a.0["cookie"].clone())
+        };
+        assert_eq!(
+            take(&["SVPNCOOKIE=v1; path=/; secure; httponly"]).as_deref(),
+            Some("SVPNCOOKIE=v1")
+        );
+        assert_eq!(
+            take(&["other=1", "SVPNCOOKIE=v2; Domain=gw.example.com"]).as_deref(),
+            Some("SVPNCOOKIE=v2")
+        );
+        assert_eq!(take(&["SVPNCOOKIE=v3; Domain=.example.com"]), None);
+        assert_eq!(take(&["SVPNCOOKIE=; path=/"]), None);
+        assert_eq!(take(&["SVPNCOOKIEX=v"]), None);
+        let ip = server("https://192.0.2.7:10443");
+        assert!(forti_from_set_cookie(&ip, ["SVPNCOOKIE=v; path=/"]).is_some());
     }
 }

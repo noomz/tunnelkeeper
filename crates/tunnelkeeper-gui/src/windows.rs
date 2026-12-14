@@ -13,7 +13,7 @@ use crate::agent::Cmd;
 use crate::form::{Submitted, View};
 use crate::settings::{self, Group, ListRow, Offers, Prefs, SavedField};
 use crate::status;
-use crate::{saml, saml_window};
+use crate::{browser, saml, saml_window};
 
 pub struct Windows {
     tx: mpsc::UnboundedSender<Cmd>,
@@ -65,6 +65,12 @@ pub fn data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
 }
 
 /// A command for the task.
+/// As `send`, for callers that may run before setup managed the state (deep links at launch).
+pub fn try_send(app: &AppHandle, cmd: Cmd) -> bool {
+    app.try_state::<Windows>()
+        .is_some_and(|st| st.tx.send(cmd).is_ok())
+}
+
 pub fn send(app: &AppHandle, cmd: Cmd) {
     let _ = app.state::<Windows>().tx.send(cmd);
 }
@@ -84,6 +90,7 @@ fn width(page: &str) -> f64 {
         "prompt.html" => 440.0,
         "result.html" => 400.0,
         "status.html" => 440.0,
+        "browser.html" => 440.0,
         _ => 420.0,
     }
 }
@@ -246,6 +253,83 @@ pub fn close_prompt(app: &AppHandle, id: &PromptId) {
     }
 }
 
+/// The browser sign-in window of a prompt (T46): `browser-*` label, in the prompt map (so
+/// `close_prompt` closes it too); raised if open.
+pub fn open_browser(app: &AppHandle, id: &PromptId) {
+    let st = app.state::<Windows>();
+    let mut map = lock(&st.prompts);
+    let existing = map
+        .iter()
+        .find(|(l, p)| *p == id && l.starts_with("browser-"))
+        .map(|(l, _)| l.clone());
+    if let Some(w) = existing.as_ref().and_then(|l| app.get_webview_window(l)) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if let Some(l) = existing {
+        map.remove(&l);
+    }
+    let l = label("browser");
+    map.insert(l.clone(), id.clone());
+    drop(map);
+    open(app, l, "browser.html");
+}
+
+/// Closes only the browser sign-in window of a prompt; the map entry goes first, so its
+/// `Destroyed` reads as the agent's own close, not the user's.
+pub fn close_browser(app: &AppHandle, id: &PromptId) {
+    let st = app.state::<Windows>();
+    let labels: Vec<String> = {
+        let mut map = lock(&st.prompts);
+        let l: Vec<String> = map
+            .iter()
+            .filter(|(l, p)| *p == id && l.starts_with("browser-"))
+            .map(|(l, _)| l.clone())
+            .collect();
+        for x in &l {
+            map.remove(x);
+        }
+        l
+    };
+    for l in labels {
+        if let Some(w) = app.get_webview_window(&l) {
+            let _ = w.destroy();
+        }
+    }
+}
+
+/// The default browser for a sign-in page (T46); false = the opener could not start.
+pub fn open_url(url: &url::Url) -> bool {
+    match open_with(OPENER, url.as_str()) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("browser: {OPENER}: {e}");
+            false
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn browser_view(
+    window: WebviewWindow,
+    st: State<'_, Windows>,
+) -> Result<Option<browser::View>, ()> {
+    let Some(id) = prompt_of(&window, &st) else {
+        return Ok(None);
+    };
+    let (tx, rx) = oneshot::channel();
+    let _ = st.tx.send(Cmd::BrowserView(id, tx));
+    Ok(rx.await.ok().flatten())
+}
+
+#[tauri::command]
+pub fn browser_action(window: WebviewWindow, st: State<'_, Windows>, action: browser::Action) {
+    if let Some(id) = prompt_of(&window, &st) {
+        let _ = st.tx.send(Cmd::BrowserAction(id, action));
+    }
+}
+
 /// "Move to Applications" (T33): one window at a time.
 pub fn open_move(app: &AppHandle) {
     let open_now = app.webview_windows().keys().any(|l| l.starts_with("move-"));
@@ -264,7 +348,12 @@ pub fn open_forget(app: &AppHandle, profile: &str) {
 /// A closed window's entry is of no more use.
 pub fn closed(app: &AppHandle, label: &str) {
     let st = app.state::<Windows>();
-    lock(&st.prompts).remove(label);
+    // A browser sign-in window the user closed (the agent's own closes drop the entry first).
+    if let Some(id) = lock(&st.prompts).remove(label)
+        && label.starts_with("browser-")
+    {
+        let _ = st.tx.send(Cmd::BrowserClosed(id));
+    }
     lock(&st.forgets).remove(label);
     lock(&st.results).remove(label);
     if let Some(profile) = lock(&st.statuses).remove(label) {
@@ -811,6 +900,10 @@ mod tests {
             (
                 r#"["result-*"]"#.to_owned(),
                 r#"["allow-result-view","allow-close-window","allow-fit-window"]"#.to_owned(),
+            ),
+            (
+                r#"["browser-*"]"#.to_owned(),
+                r#"["allow-browser-view","allow-browser-action","allow-close-window","allow-fit-window"]"#.to_owned(),
             ),
             (
                 r#"["status-*"]"#.to_owned(),

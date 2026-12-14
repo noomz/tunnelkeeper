@@ -4,6 +4,8 @@ fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "prompt_view",
         "prompt_submit",
+        "browser_view",
+        "browser_action",
         "forget_view",
         "forget_confirm",
         "move_confirm",
