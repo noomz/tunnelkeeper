@@ -6,10 +6,41 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+/// Complete macOS `libsystem_trace` (`os_log`) one-time initialization before
+/// `Command` falls back to `fork()` (`pre_exec` or `uid`/`gid`). Calling
+/// `fork()` while another thread is lazily initializing `os_log` (triggered on
+/// first use by `Security`, `Foundation`, `SystemConfiguration`, etc.) causes
+/// `libSystem_atfork_child()` to terminate the child with `SIGKILL` (T45).
+/// Calling `os_log_type_enabled(OS_LOG_DEFAULT, OS_LOG_TYPE_INFO)` either
+/// finishes that `dispatch_once` init first or blocks until an in-flight init
+/// finishes, without emitting a log entry.
+#[cfg(target_os = "macos")]
+fn ensure_os_log_initialized() {
+    use std::ffi::c_void;
+    use std::sync::Once;
+
+    const OS_LOG_TYPE_INFO: u8 = 0x01;
+    unsafe extern "C" {
+        static _os_log_default: c_void;
+        fn os_log_type_enabled(oslog: *const c_void, kind: u8) -> bool;
+    }
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        // SAFETY: `_os_log_default` is libSystem's global `OS_LOG_DEFAULT`
+        // object (macOS 10.12+); `os_log_type_enabled` is thread-safe and pure.
+        let _ = unsafe { os_log_type_enabled(&raw const _os_log_default, OS_LOG_TYPE_INFO) };
+    });
+}
+
 /// Map `fds` into `cmd`'s child: `(fd, n)` → fd `n` in the child. Targets
 /// must be distinct and ≥ 3 (0–2 are stdio). The fds are kept by `cmd` and
 /// closed in the parent when it drops.
 pub fn map_fds(cmd: &mut Command, fds: Vec<(OwnedFd, RawFd)>) -> io::Result<()> {
+    // Run even when `fds` is empty: `launcher` always calls `map_fds`, and
+    // commands with `uid`/`gid` still fall back to `fork()` on macOS.
+    #[cfg(target_os = "macos")]
+    ensure_os_log_initialized();
     if fds.is_empty() {
         return Ok(());
     }
@@ -156,5 +187,64 @@ mod tests {
         let mut cmd = Command::new("/bin/true");
         assert!(map_fds(&mut cmd, vec![(file_with("x"), 2)]).is_err());
         assert!(map_fds(&mut cmd, vec![(file_with("x"), 4), (file_with("y"), 4)]).is_err());
+    }
+
+    /// Regression for T45: on macOS, `map_fds` (`pre_exec`) forces `fork()`,
+    /// which races with first-time `libsystem_trace` (`os_log`) init inside
+    /// Apple frameworks (`Security`, `Foundation`, `SystemConfiguration`) and
+    /// SIGKILLs the child inside `libSystem_atfork_child()`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn map_fds_survives_concurrent_os_log_init() {
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        const WORKER: &str = "TK_CHILD_OSLOG_RACE_WORKER";
+        if let Ok(delay_us) = std::env::var(WORKER) {
+            let delay: u64 = delay_us.parse().unwrap();
+            let fd = file_with("ok\n");
+            let ready = Arc::new(AtomicUsize::new(0));
+            let r = ready.clone();
+            let t = std::thread::spawn(move || {
+                r.fetch_add(1, Ordering::AcqRel);
+                while r.load(Ordering::Acquire) < 2 {
+                    std::hint::spin_loop();
+                }
+                let _ = crate::codesign::verified_signer(Path::new("/nonexistent/tk"));
+            });
+            ready.fetch_add(1, Ordering::AcqRel);
+            while ready.load(Ordering::Acquire) < 2 {
+                std::hint::spin_loop();
+            }
+            if delay > 0 {
+                std::thread::sleep(Duration::from_micros(delay));
+            }
+            let out = run("cat <&5", vec![(fd, 5)]);
+            assert_eq!(out, "ok\n");
+            t.join().unwrap();
+            return;
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        for delay in [0, 50, 100, 150, 180, 200, 200, 200, 200, 200, 220, 250, 300] {
+            let out = Command::new(&exe)
+                .args([
+                    "--exact",
+                    "child::tests::map_fds_survives_concurrent_os_log_init",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(WORKER, delay.to_string())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "delay={delay}us failed:\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
     }
 }
