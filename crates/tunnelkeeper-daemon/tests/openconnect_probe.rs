@@ -316,6 +316,7 @@ async fn probe_fake_gp_server() {
             server_cert_sha256: Some(pin.clone()),
             client_cert: false,
             saml: false,
+            saml_browser: false,
         });
         s
     };

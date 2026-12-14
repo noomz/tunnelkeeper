@@ -281,6 +281,14 @@ pub struct PromptField {
     pub blob: bool,
 }
 
+/// GP login stage of a SAML prompt (T46).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpStage {
+    Portal,
+    Gateway,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptInfo {
     pub id: PromptId,
@@ -293,6 +301,10 @@ pub struct PromptInfo {
     /// the Daemon, never from Gateway HTML. GP `login_url` is the IdP (§C.api T32).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saml_server: Option<String>,
+    /// GP SAML: the openconnect stage that asked (T46): the GUI's own prelogin goes to
+    /// `global-protect/` (portal) or `ssl-vpn/` (gateway) on `saml_server`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gp_stage: Option<GpStage>,
     /// Seconds left; the Daemon owns the deadline.
     pub expires_in_s: u32,
     /// `conn` of the Client whose `connect` raised it.

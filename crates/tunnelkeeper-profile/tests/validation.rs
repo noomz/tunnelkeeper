@@ -483,6 +483,35 @@ fn openconnect_flags() {
     has(&e, "forti_ssl.client_cert", "true or false");
     has(&e, "forti_ssl.saml", "true or false");
     assert_eq!(e.len(), 2, "{e:#?}");
+
+    // T46: browser SAML only on top of SAML; GP has no such key (its prelogin says).
+    let browser = |t: &str| match ok(t).settings {
+        Settings::FortiSsl(s) => s.saml_browser,
+        _ => unreachable!(),
+    };
+    assert!(!browser(&forti(
+        "saml = true
+"
+    )));
+    assert!(browser(&forti(
+        "saml = true
+saml_browser = true
+"
+    )));
+    has(
+        &errs(&forti(
+            "saml_browser = true
+",
+        )),
+        "forti_ssl.saml_browser",
+        "needs saml = true",
+    );
+    has(
+        &errs(&gp("saml_browser = true
+")),
+        "globalprotect.saml_browser",
+        "unknown key",
+    );
 }
 
 /// T24: `client_cert` is an optional bool (default false); the cert and

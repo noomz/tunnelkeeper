@@ -1,0 +1,13 @@
+{
+  "identifier": "browser",
+  "description": "Browser sign-in windows (T46): show how a SAML login in the default browser stands; again, built-in window, not now.",
+  "windows": [
+    "browser-*"
+  ],
+  "permissions": [
+    "allow-browser-view",
+    "allow-browser-action",
+    "allow-close-window",
+    "allow-fit-window"
+  ]
+}

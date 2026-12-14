@@ -32,6 +32,7 @@ fn xauth() -> EngineEvent {
         fields: vec![field("username"), field("password")],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     })
 }
 
@@ -41,6 +42,7 @@ fn otp() -> EngineEvent {
         fields: vec![field("otp")],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     })
 }
 

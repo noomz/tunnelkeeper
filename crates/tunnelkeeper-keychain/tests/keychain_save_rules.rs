@@ -29,6 +29,7 @@ fn prompt(n: u64, kind: PromptKind, fields: Vec<PromptField>) -> PromptInfo {
         fields,
         login_url: None,
         saml_server: None,
+        gp_stage: None,
         expires_in_s: 120,
         requested_by: Some(1),
     }

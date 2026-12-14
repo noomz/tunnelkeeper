@@ -712,6 +712,7 @@ pub mod fixture {
             fields,
             login_url: None,
             saml_server: None,
+            gp_stage: None,
             expires_in_s: 120,
             requested_by: by,
         }

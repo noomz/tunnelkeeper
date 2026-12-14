@@ -150,6 +150,7 @@ mod tests {
             fields,
             login_url: None,
             saml_server: None,
+            gp_stage: None,
         }
     }
 

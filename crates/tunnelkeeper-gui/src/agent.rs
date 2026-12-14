@@ -22,6 +22,10 @@ use tunnelkeeper_api::wire::{
 use tunnelkeeper_api::{Client, ClientError, ErrorCode, Mirror, Update};
 use tunnelkeeper_keychain::{Fill, Store, Vault};
 
+use url::Url;
+use zeroize::Zeroizing;
+
+use crate::browser;
 use crate::form::{self, Submitted, View};
 use crate::model::{Link, Note, NoteAction, Tracker, clean, profile_of};
 use crate::saml;
@@ -37,6 +41,15 @@ pub trait Ui: Send + 'static {
     fn show_prompt(&self, id: &PromptId);
     /// Open (or raise) the built-in SAML window of a prompt (T32).
     fn show_saml(&self, id: &PromptId, title: &str, target: &saml::Target);
+    /// Open (or raise) the browser sign-in window of a prompt (T46); it draws `Cmd::BrowserView`.
+    fn show_browser(&self, id: &PromptId);
+    /// Close only the browser sign-in window of a prompt (switch to the built-in window).
+    fn close_browser(&self, id: &PromptId);
+    /// The default browser; false = it could not start (the window then shows the URL).
+    fn open_url(&self, url: &Url) -> bool;
+    /// Starts a browser login's network part (`browser::Running::spawn`); its steps come back
+    /// as `Cmd::Browser`.
+    fn start_browser(&self, job: browser::Job) -> browser::Running;
     fn close_prompt(&self, id: &PromptId);
     /// Open (or raise) the status window of a Profile (T55).
     fn show_status(&self, profile: &str);
@@ -72,6 +85,15 @@ pub enum Cmd {
     Warning(String, String),
     /// From a SAML window: the answer it found. Empty reply = sent.
     SamlResult(PromptId, AnswerValues, oneshot::Sender<Vec<String>>),
+    /// From a browser login task (T46).
+    Browser(PromptId, browser::Step),
+    /// A `globalprotectcallback:` URL payload the OS handed to this app (V46: bound or dropped).
+    Callback(Zeroizing<String>),
+    /// The browser sign-in window; None = nothing to show, it closes.
+    BrowserView(PromptId, oneshot::Sender<Option<browser::View>>),
+    BrowserAction(PromptId, browser::Action),
+    /// The user closed a browser sign-in window.
+    BrowserClosed(PromptId),
     /// Settings (T60): the General switches changed.
     Prefs(Prefs),
     /// The Profiles list; None = the Daemon is not reachable.
@@ -339,6 +361,19 @@ pub struct Agent<U: Ui> {
     offers: BTreeMap<String, Offers>,
     /// Profiles to connect at the next attach: up before an update (T61).
     after_update: Vec<String>,
+    /// The one browser login of this GUI (V46); others get the built-in window.
+    browser: Option<BrowserLogin>,
+}
+
+/// A SAML prompt signing in in the default browser (T46).
+struct BrowserLogin {
+    prompt: PromptId,
+    gp: bool,
+    state: browser::State,
+    /// The address the browser was sent to (shown when no browser opened).
+    url: Option<Url>,
+    /// The network task; dropped = stopped.
+    _run: browser::Running,
 }
 
 /// One status window: what it watches, and since when.
@@ -370,6 +405,7 @@ impl<U: Ui> Agent<U> {
             own: BTreeSet::new(),
             offers: BTreeMap::new(),
             after_update: Vec::new(),
+            browser: None,
         }
     }
 
@@ -482,6 +518,10 @@ impl<U: Ui> Agent<U> {
                     }
                     Some(Cmd::Forget(p, reply)) => self.forget(p, None, reply),
                     Some(Cmd::View(_, reply)) => { let _ = reply.send(None); }
+                    Some(Cmd::BrowserView(_, reply)) => { let _ = reply.send(None); }
+                    Some(Cmd::Callback(p)) => {
+                        eprintln!("browser: callback dropped, Daemon not reachable (len={})", p.len());
+                    }
                     Some(Cmd::StatusView(_, reply)) => { let _ = reply.send(None); }
                     Some(Cmd::Prefs(p)) => self.prefs = p,
                     Some(Cmd::Profiles(reply)) => { let _ = reply.send(None); }
@@ -556,6 +596,17 @@ impl<U: Ui> Agent<U> {
             Cmd::SamlResult(id, values, reply) => {
                 let errors = self.answer(&id, values, c).await;
                 let _ = reply.send(errors);
+            }
+            Cmd::Browser(id, step) => self.browser_step(&id, step, c).await,
+            Cmd::Callback(payload) => self.callback(&payload, c).await,
+            Cmd::BrowserView(id, reply) => {
+                let _ = reply.send(self.browser_view(&id));
+            }
+            Cmd::BrowserAction(id, action) => self.browser_action(&id, action),
+            Cmd::BrowserClosed(id) => {
+                if self.browser.as_ref().is_some_and(|b| b.prompt == id) {
+                    self.browser = None;
+                }
             }
             Cmd::Prefs(p) => self.prefs = p,
             Cmd::LiveProfiles(reply) => {
@@ -769,7 +820,16 @@ impl<U: Ui> Agent<U> {
             _ => w.clicked.or_else(|| seen.map(|s| s.0)),
         };
         let elapsed = since.map(|s| now.saturating_duration_since(s).as_secs());
-        status::view(&w.watch, t, kind, elapsed)
+        let mut v = status::view(&w.watch, t, kind, elapsed)?;
+        // T46: the sign-in happens in the browser, not in a window of ours.
+        let in_browser = self.browser.as_ref().is_some_and(|b| {
+            matches!(b.state, browser::State::Waiting | browser::State::NoOpener)
+                && t.is_some_and(|t| m.prompt(&b.prompt).is_some_and(|p| p.tunnel == t.id))
+        });
+        if in_browser && let Some(s) = v.steps.get_mut(1).filter(|s| s.sub.is_some()) {
+            s.sub = Some("Continue in your browser".into());
+        }
+        Some(v)
     }
 
     async fn status_action(&mut self, profile: String, action: Action, c: &mut Client) {
@@ -994,17 +1054,184 @@ impl<U: Ui> Agent<U> {
         }
     }
 
-    /// SAML prompts with a usable `saml_server` get the built-in window, others the form.
-    fn show(&self, id: &PromptId) {
+    /// SAML prompts with a usable `saml_server` try the default browser first (T46), else get the
+    /// built-in window; others the form. One browser login at a time (V46).
+    fn show(&mut self, id: &PromptId) {
         let Some(o) = self.open.get(id) else {
             return;
         };
-        match saml::target(&o.info) {
-            Some(t) => {
-                let title = format!("Sign in — {}", o.profile);
-                self.ui.show_saml(id, &title, &t);
+        let Some(t) = saml::target(&o.info) else {
+            self.ui.show_prompt(id);
+            return;
+        };
+        match &self.browser {
+            Some(b) if b.prompt == *id => self.ui.show_browser(id),
+            // GP needs the stage for its own prelogin; Forti decides by the Profile flag.
+            None if !t.gp || t.stage.is_some() => {
+                let job = browser::Job {
+                    prompt: id.clone(),
+                    profile: o.profile.clone(),
+                    target: t.clone(),
+                    tx: self.tx.clone(),
+                };
+                self.browser = Some(BrowserLogin {
+                    prompt: id.clone(),
+                    gp: t.gp,
+                    state: browser::State::Starting,
+                    url: None,
+                    _run: self.ui.start_browser(job),
+                });
             }
-            None => self.ui.show_prompt(id),
+            _ => self.show_window(id),
+        }
+    }
+
+    /// The built-in SAML window (T32).
+    fn show_window(&self, id: &PromptId) {
+        let Some(o) = self.open.get(id) else {
+            return;
+        };
+        if let Some(t) = saml::target(&o.info) {
+            let title = format!("Sign in — {}", o.profile);
+            self.ui.show_saml(id, &title, &t);
+        }
+    }
+
+    // ---- browser-first SAML (T46, V46) ----
+
+    async fn browser_step(&mut self, id: &PromptId, step: browser::Step, c: &mut Client) {
+        // A step of a login that was stopped or replaced: not ours any more.
+        let Some(b) = self.browser.as_mut().filter(|b| b.prompt == *id) else {
+            return;
+        };
+        match step {
+            browser::Step::Open(url) => {
+                b.state = if self.ui.open_url(&url) {
+                    browser::State::Waiting
+                } else {
+                    browser::State::NoOpener
+                };
+                b.url = Some(url);
+                self.ui.show_browser(id);
+            }
+            browser::Step::Window => {
+                self.browser = None;
+                self.ui.close_browser(id);
+                self.show_window(id);
+            }
+            browser::Step::KeyMismatch => {
+                b.state = browser::State::KeyMismatch;
+                self.ui.show_browser(id);
+            }
+            browser::Step::Failed => {
+                b.state = browser::State::Failed;
+                self.ui.show_browser(id);
+            }
+            browser::Step::Answer(values) => self.browser_answer(id, values, c).await,
+        }
+    }
+
+    /// V46: a callback answers only the pending GP browser login, while its prompt is open.
+    async fn callback(&mut self, payload: &str, c: &mut Client) {
+        let id = match &self.browser {
+            // Only once the browser was sent (V46): not while starting, never after a key mismatch.
+            Some(b)
+                if b.gp
+                    && matches!(
+                        b.state,
+                        browser::State::Waiting | browser::State::NoOpener | browser::State::Failed
+                    )
+                    && self.open.contains_key(&b.prompt) =>
+            {
+                b.prompt.clone()
+            }
+            _ => {
+                eprintln!(
+                    "browser: callback dropped, no browser login waits (len={})",
+                    payload.len()
+                );
+                return;
+            }
+        };
+        match saml::gp_callback(payload) {
+            saml::Callback::Ok(r) => self.browser_answer(&id, r.answer(), c).await,
+            saml::Callback::Failed => {
+                if let Some(b) = self.browser.as_mut() {
+                    b.state = browser::State::Failed;
+                }
+                self.ui.show_browser(&id);
+            }
+            saml::Callback::Invalid => {
+                eprintln!("browser: callback not understood (len={})", payload.len());
+            }
+        }
+    }
+
+    async fn browser_answer(&mut self, id: &PromptId, values: AnswerValues, c: &mut Client) {
+        // Answered → `answer` closes every window of the prompt, this one too.
+        if self.answer(id, values, c).await.is_empty() {
+            self.browser = None;
+        } else if let Some(b) = self.browser.as_mut().filter(|b| b.prompt == *id) {
+            b.state = browser::State::Failed;
+            self.ui.show_browser(id);
+        }
+    }
+
+    fn browser_view(&self, id: &PromptId) -> Option<browser::View> {
+        let b = self.browser.as_ref().filter(|b| b.prompt == *id)?;
+        let o = self.open.get(id)?;
+        let host = saml::target(&o.info)?.server.host().to_owned();
+        Some(browser::View {
+            title: o.profile.clone(),
+            host,
+            state: b.state,
+            url: (b.state == browser::State::NoOpener)
+                .then(|| b.url.as_ref().map(Url::to_string))
+                .flatten(),
+            expires_in_s: o
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs(),
+        })
+    }
+
+    fn browser_action(&mut self, id: &PromptId, action: browser::Action) {
+        let Some(b) = self.browser.as_ref().filter(|b| b.prompt == *id) else {
+            return;
+        };
+        match action {
+            // A wrong key stays wrong: no new attempt from this window (V36).
+            browser::Action::Again if b.state == browser::State::KeyMismatch => {}
+            // Still waiting: the same page again; the login (and Forti's 8020 listener) runs on.
+            browser::Action::Again
+                if matches!(b.state, browser::State::Waiting | browser::State::NoOpener)
+                    && b.url.is_some() =>
+            {
+                let url = b.url.clone().expect("checked");
+                let opened = self.ui.open_url(&url);
+                if let Some(b) = self.browser.as_mut() {
+                    b.state = if opened {
+                        browser::State::Waiting
+                    } else {
+                        browser::State::NoOpener
+                    };
+                }
+            }
+            // Ended (failed) or not yet sent: a fresh login. The old task is dropped first.
+            browser::Action::Again => {
+                self.browser = None;
+                self.show(id);
+            }
+            browser::Action::Window if b.state == browser::State::KeyMismatch => {}
+            browser::Action::Window => {
+                self.browser = None;
+                self.ui.close_browser(id);
+                self.show_window(id);
+            }
+            browser::Action::NotNow => {
+                self.browser = None;
+                self.ui.close_browser(id);
+            }
         }
     }
 
@@ -1148,6 +1375,9 @@ impl<U: Ui> Agent<U> {
     }
 
     fn closed(&mut self, id: &PromptId) {
+        if self.browser.as_ref().is_some_and(|b| b.prompt == *id) {
+            self.browser = None;
+        }
         if self.open.remove(id).is_some() {
             self.ui.close_prompt(id);
         }

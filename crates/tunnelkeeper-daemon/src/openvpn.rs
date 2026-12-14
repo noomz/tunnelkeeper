@@ -402,6 +402,7 @@ fn prompt(kind: PromptKind, fields: Vec<PromptField>) -> PromptRequest {
         fields,
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     }
 }
 

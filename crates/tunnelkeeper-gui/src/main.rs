@@ -4,6 +4,7 @@
 
 mod agent;
 mod autostart;
+mod browser;
 mod deeplink;
 mod form;
 #[cfg(any(target_os = "macos", test))]
@@ -50,13 +51,31 @@ fn main() {
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
                     deeplink::record(&handle, url.as_str());
+                    // V46: the agent binds it to the waiting browser login, or drops it.
+                    if let Some(p) = deeplink::callback_payload(url.as_str())
+                        && !windows::try_send(&handle, agent::Cmd::Callback(p))
+                    {
+                        eprintln!("deeplink: callback dropped, GUI not ready");
+                    }
                 }
             });
-            // Linux cold start: the URL came in argv before this handler existed.
+            // Linux cold start: the URL came in argv before this handler existed. This GUI has no
+            // browser login waiting, so a callback there is dropped (V46), and the process
+            // re-execs without argv: the cookie leaves /proc/<pid>/cmdline.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
+                let mut callback = false;
                 for url in urls {
                     deeplink::record(app.handle(), url.as_str());
+                    callback |= deeplink::callback_payload(url.as_str()).is_some();
                 }
+                #[cfg(target_os = "linux")]
+                if callback {
+                    eprintln!("deeplink: callback at cold start dropped; re-exec without argv");
+                    let e = deeplink::reexec_without_argv();
+                    eprintln!("deeplink: re-exec failed: {e}");
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = callback;
             }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -105,6 +124,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             windows::prompt_view,
             windows::prompt_submit,
+            windows::browser_view,
+            windows::browser_action,
             windows::forget_view,
             windows::forget_confirm,
             windows::move_confirm,

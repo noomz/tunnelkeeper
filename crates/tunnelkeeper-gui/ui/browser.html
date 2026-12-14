@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tunnelkeeper</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<form id="form">
+<div class="head"><img src="app-icon.png" alt=""><div><h1 id="title"></h1><p class="sub">Sign-in needed to connect</p></div></div>
+<div id="callout" class="callout" hidden></div>
+<div id="wait" class="wait" hidden><span class="spinner"></span><p id="wait-text"></p></div>
+<p id="help" hidden></p>
+<p id="fine" class="fine" hidden></p>
+<div id="url" class="url" hidden></div>
+<p id="instead" class="linkrow" hidden><span id="instead-lead"></span><button type="button" class="link" id="window">Sign in here instead</button></p>
+<div class="foot"><span id="expires" class="expires"></span><div class="buttons"><button type="button" id="cancel">Not now</button><button type="button" id="ok" class="primary"></button></div></div>
+</form>
+<script src="common.js"></script>
+<script src="browser.js"></script>
+</body>
+</html>

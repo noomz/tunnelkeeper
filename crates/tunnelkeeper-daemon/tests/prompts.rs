@@ -33,6 +33,7 @@ fn req(kind: PromptKind, names: &[&str]) -> EngineEvent {
         fields: names.iter().map(|n| field(n)).collect(),
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     })
 }
 
@@ -229,6 +230,7 @@ async fn unanswered_prompt_fails() {
         fields: vec![field("cookie")],
         login_url: Some("https://idp.example.net/login".into()),
         saml_server: None,
+        gp_stage: None,
     });
     h.event(&id, saml).await;
     wait(299.0).await;
@@ -341,6 +343,7 @@ async fn unrepresentable_prompt_is_unsupported_input() {
         fields: vec![field("cookie")],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
     });
     for bad in [
         saml_no_url,

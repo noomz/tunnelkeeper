@@ -956,7 +956,10 @@ pub mod linux {
     }
 
     async fn latest() -> Result<Option<String>, String> {
+        // System OpenSSL (Cargo.toml): reqwest also carries rustls for the Gateway requests of
+        // browser SAML (T46), so the backend is named here, not left to reqwest's default.
         let c = reqwest::Client::builder()
+            .tls_backend_native()
             .user_agent("tunnelkeeper-gui")
             .timeout(Duration::from_secs(20))
             .build()

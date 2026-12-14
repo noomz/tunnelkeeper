@@ -196,6 +196,7 @@ async fn client_against_fake_daemon_gap_resyncs() {
         fields: vec![],
         login_url: None,
         saml_server: None,
+        gp_stage: None,
         expires_in_s: 100,
         requested_by: Some(11),
     };

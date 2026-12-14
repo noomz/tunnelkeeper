@@ -377,6 +377,7 @@ async fn forti_saml_skips_login() {
         server_cert_sha256: None,
         client_cert: false,
         saml: true,
+        saml_browser: false,
     });
     t.oc.start(&id, &s, "tk0");
     match t.event(&id).await {

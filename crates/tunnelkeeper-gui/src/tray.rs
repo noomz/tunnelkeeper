@@ -383,6 +383,18 @@ impl Ui for TauriUi {
     fn show_saml(&self, id: &PromptId, title: &str, target: &crate::saml::Target) {
         windows::open_saml(&self.0, id, title, target);
     }
+    fn show_browser(&self, id: &PromptId) {
+        windows::open_browser(&self.0, id);
+    }
+    fn close_browser(&self, id: &PromptId) {
+        windows::close_browser(&self.0, id);
+    }
+    fn open_url(&self, url: &url::Url) -> bool {
+        windows::open_url(url)
+    }
+    fn start_browser(&self, job: crate::browser::Job) -> crate::browser::Running {
+        crate::browser::Running::spawn(job)
+    }
     fn close_prompt(&self, id: &PromptId) {
         windows::close_prompt(&self.0, id);
     }

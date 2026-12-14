@@ -26,6 +26,7 @@ fn forti(realm: Option<&str>) -> FortiSsl {
         server_cert_sha256: None,
         client_cert: false,
         saml: false,
+        saml_browser: false,
     }
 }
 
@@ -452,6 +453,11 @@ fn saml() {
     assert_eq!(v.as_str(), "abc=");
     let (ug, _) = saml_cookie(Flavor::Gp, "portal-userauthcookie=z", true).unwrap();
     assert_eq!(ug.as_deref(), Some("gateway:portal-userauthcookie"));
+    // CAS callback (T46): openconnect sends the form field `token`.
+    let (ug, v) = saml_cookie(Flavor::Gp, "token=t0k", false).unwrap();
+    assert_eq!((ug.as_deref(), v.as_str()), (Some("portal:token"), "t0k"));
+    let (ug, _) = saml_cookie(Flavor::Gp, "token=t0k", true).unwrap();
+    assert_eq!(ug.as_deref(), Some("gateway:token"));
     let (ug, v) = saml_cookie(Flavor::Forti, "SVPNCOOKIE=q", false).unwrap();
     assert_eq!((ug, v.as_str()), (None, "SVPNCOOKIE=q"));
     for (f, a) in [
@@ -460,6 +466,8 @@ fn saml() {
         (Flavor::Gp, "prelogin-cookie="),
         (Flavor::Gp, "prelogin-cookie=a\nb"),
         (Flavor::Gp, "novalue"),
+        (Flavor::Forti, "token=q"),
+        (Flavor::Gp, "passwd=q"),
     ] {
         assert!(saml_cookie(f, a, false).is_none(), "{a:?}");
     }
@@ -468,7 +476,11 @@ fn saml() {
         Flavor::Gp,
         "https://idp/".into(),
         "https://vpn.example".into(),
+        false,
     );
+    assert_eq!(p.gp_stage, Some(GpStage::Portal));
+    let g = saml_prompt(Flavor::Gp, "https://idp/".into(), "https://gw".into(), true);
+    assert_eq!(g.gp_stage, Some(GpStage::Gateway));
     assert_eq!(p.kind, PromptKind::Saml);
     let names: Vec<_> = p
         .fields
@@ -478,12 +490,13 @@ fn saml() {
     assert_eq!(names, [("username", false, false), ("cookie", true, true)]);
     assert_eq!(p.login_url.as_deref(), Some("https://idp/"));
     assert_eq!(p.saml_server.as_deref(), Some("https://vpn.example"));
-    assert_eq!(
-        saml_prompt(Flavor::Forti, "https://x/".into(), "https://x".into())
-            .fields
-            .len(),
-        1
+    let f = saml_prompt(
+        Flavor::Forti,
+        "https://x/".into(),
+        "https://x".into(),
+        false,
     );
+    assert_eq!((f.fields.len(), f.gp_stage), (1, None));
 }
 
 #[test]
