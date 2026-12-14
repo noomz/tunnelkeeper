@@ -163,15 +163,19 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        let store = MemStore::default();
+        let s = store.clone();
+        let stores: Stores = Arc::new(move || Some(Box::new(s.clone()) as Box<dyn Store>));
+        Self::with_stores(store, stores)
+    }
+
+    fn with_stores(store: MemStore, stores: Stores) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tk.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let (ev_tx, ev) = mpsc::unbounded_channel();
         let link = Arc::new(Mutex::new(None));
-        let store = MemStore::default();
         let (tx, rx) = mpsc::unbounded_channel();
-        let s = store.clone();
-        let stores: Stores = Arc::new(move || Some(Box::new(s.clone()) as Box<dyn Store>));
         let side = Arc::new(Mutex::new(Vec::new()));
         let ui = FakeUi {
             ev: ev_tx,
@@ -203,6 +207,11 @@ impl Rig {
         peer: &mut Peer,
         fields: Vec<tunnelkeeper_api::wire::PromptField>,
     ) -> PromptId {
+        self.own(peer, prompt(1, 1, Some(7), fields)).await
+    }
+
+    /// Connects as the user and raises `p` on Tunnel 1.
+    async fn own(&mut self, peer: &mut Peer, p: PromptInfo) -> PromptId {
         self.tx.send(Cmd::Connect("corp".into())).unwrap();
         let r = peer.request().await;
         assert_eq!(
@@ -218,20 +227,6 @@ impl Rig {
         .await;
         peer.event(Event::Tunnel(tunnel(1, "corp", TunnelState::Connecting)))
             .await;
-        let p = prompt(1, 1, Some(7), fields);
-        self.raise(peer, p).await
-    }
-
-    /// Like `own_prompt`, for a prompt built by the test (raised after the same connect).
-    async fn own(&mut self, peer: &mut Peer, p: PromptInfo) -> PromptId {
-        self.own_prompt(peer, Vec::new()).await;
-        // own_prompt raised prompt 1 without fields: close it, then raise the real one.
-        peer.event(Event::PromptClosed {
-            id: PromptId::new(1, 1),
-            outcome: PromptOutcome::Cancelled,
-            by: None,
-        })
-        .await;
         self.raise(peer, p).await
     }
 
@@ -517,16 +512,10 @@ async fn saml_prompt_opens_window_and_answers_with_its_result() {
     let id = rig
         .own(&mut d, saml(2, Some("https://vpn.example.com")))
         .await;
-    loop {
-        match rig.ev().await {
-            Ev::Saml(got, url) => {
-                assert_eq!((got, url.as_str()), (id.clone(), "https://idp.example/sso"));
-                break;
-            }
-            Ev::Close(_) => {}
-            e => panic!("{e:?}"),
-        }
-    }
+    assert_eq!(
+        rig.ev().await,
+        Ev::Saml(id.clone(), "https://idp.example/sso".into())
+    );
     let mut a = AnswerValues::default();
     a.0.insert("username".into(), "bob".into());
     a.0.insert("cookie".into(), "prelogin-cookie=C1".into());
@@ -545,16 +534,94 @@ async fn saml_prompt_without_server_uses_the_form() {
     let mut rig = Rig::new();
     let mut d = Peer::accept(&rig.listener, snap()).await;
     let id = rig.own(&mut d, saml(2, None)).await;
-    loop {
-        match rig.ev().await {
-            Ev::Show(got) => {
-                assert_eq!(got, id);
-                break;
+    assert_eq!(rig.ev().await, Ev::Show(id));
+}
+
+/// T52: a prompt closed while its vault lookup is still in flight never shows when the late
+/// `Filled` arrives, and a follow-up prompt still displays cleanly.
+#[tokio::test]
+async fn closed_prompt_before_fill_never_shows() {
+    use tunnelkeeper_keychain::{Listed, Saved, StoreError};
+
+    struct GatedStore {
+        inner: MemStore,
+        entered: Mutex<Option<oneshot::Sender<()>>>,
+        release: Mutex<Option<std_mpsc::Receiver<()>>>,
+    }
+
+    impl Store for GatedStore {
+        fn get(&self, profile: &str, field: &str) -> Result<Option<Saved>, StoreError> {
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                let _ = tx.send(());
             }
-            Ev::Close(_) => {}
-            e => panic!("{e:?}"),
+            if let Some(rx) = self.release.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            self.inner.get(profile, field)
+        }
+        fn put(&self, profile: &str, field: &str, value: &str) -> Result<(), StoreError> {
+            self.inner.put(profile, field, value)
+        }
+        fn mark_stale(&self, profile: &str, field: &str) -> Result<(), StoreError> {
+            self.inner.mark_stale(profile, field)
+        }
+        fn forget(&self, profile: &str) -> Result<usize, StoreError> {
+            self.inner.forget(profile)
+        }
+        fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError> {
+            self.inner.fields(profile)
         }
     }
+
+    let store = MemStore::default();
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = std_mpsc::channel();
+    let gated = Arc::new(GatedStore {
+        inner: store.clone(),
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(Some(release_rx)),
+    });
+    let stores: Stores = Arc::new(move || {
+        struct Ref(Arc<GatedStore>);
+        impl Store for Ref {
+            fn get(&self, profile: &str, field: &str) -> Result<Option<Saved>, StoreError> {
+                self.0.get(profile, field)
+            }
+            fn put(&self, profile: &str, field: &str, value: &str) -> Result<(), StoreError> {
+                self.0.put(profile, field, value)
+            }
+            fn mark_stale(&self, profile: &str, field: &str) -> Result<(), StoreError> {
+                self.0.mark_stale(profile, field)
+            }
+            fn forget(&self, profile: &str) -> Result<usize, StoreError> {
+                self.0.forget(profile)
+            }
+            fn fields(&self, profile: &str) -> Result<Vec<Listed>, StoreError> {
+                self.0.fields(profile)
+            }
+        }
+        Some(Box::new(Ref(gated.clone())) as Box<dyn Store>)
+    });
+
+    let mut rig = Rig::with_stores(store, stores);
+    let mut d = Peer::accept(&rig.listener, snap()).await;
+    let first = rig.own_prompt(&mut d, password()).await;
+    tokio::time::timeout(WAIT, entered_rx)
+        .await
+        .expect("vault never started fill")
+        .unwrap();
+    d.event(Event::PromptClosed {
+        id: first.clone(),
+        outcome: PromptOutcome::Cancelled,
+        by: None,
+    })
+    .await;
+    assert_eq!(rig.ev().await, Ev::Close(first));
+    // Release the paused fill of `first` before raising `second`; the vault thread and Agent cmd
+    // queue are FIFO, so the late `Filled(first)` is processed before `Filled(second)`.
+    release_tx.send(()).unwrap();
+    let second = rig.raise(&mut d, prompt(2, 1, Some(7), password())).await;
+    assert_eq!(rig.ev().await, Ev::Show(second));
 }
 
 // ---- T55: status windows ----
