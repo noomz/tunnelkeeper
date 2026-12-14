@@ -112,6 +112,10 @@ run_tests() {
     [ $made_group = 0 ] || dseditgroup -o delete -q tunnelkeeper" EXIT
   mkdir -p /Library/tk-l2
   for bin in "$kit"/tests/*; do
+    # local_*: need a Gateway host on the LAN (ci/l2/local.sh, T44); hosted runners have none.
+    case $(basename "$bin") in
+      local_*) [ -n "${TK_L2_REMOTE:-}" ] || { log "skip $(basename "$bin"): no TK_L2_REMOTE"; continue; } ;;
+    esac
     log "run $(basename "$bin")"
     # A binary with no L2 test is the wrong one: never a silent pass.
     [ "$("$bin" --ignored --list 2>/dev/null | grep -c ': test$')" -ge 1 ] || { log "no L2 tests in $bin"; fail=1; continue; }
