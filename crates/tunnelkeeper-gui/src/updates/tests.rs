@@ -236,19 +236,33 @@ fn off_stays_off() {
 
 #[test]
 fn warning_names_live_tunnels() {
+    use crate::agent::LiveTunnel;
+
+    let live = |profile: &str, connected| LiveTunnel {
+        profile: profile.into(),
+        connected,
+    };
+
     assert_eq!(warning(&[]), None);
     assert_eq!(
-        warning(&["office".into()]).unwrap(),
+        warning(&[live("office", true)]).unwrap(),
         "1 Tunnel is connected (office). It goes down during the update and reconnects after. If it asks for a code or a sign-in, you will be asked again."
     );
-    let w = warning(&["a".into(), "b".into()]).unwrap();
-    assert!(
-        w.starts_with("2 Tunnels are connected (a, b). They go down"),
-        "{w}"
+    assert_eq!(
+        warning(&[live("a", true), live("b", true)]).unwrap(),
+        "2 Tunnels are connected (a, b). They go down during the update and reconnect after. If one asks for a code or a sign-in, you will be asked again."
     );
-    assert!(
-        w.ends_with("If one asks for a code or a sign-in, you will be asked again."),
-        "{w}"
+    assert_eq!(
+        warning(&[live("office", false)]).unwrap(),
+        "1 Tunnel is still connecting (office). It goes down during the update and reconnects after. If it asks for a code or a sign-in, you will be asked again."
+    );
+    assert_eq!(
+        warning(&[live("a", false), live("b", false)]).unwrap(),
+        "2 Tunnels are still connecting (a, b). They go down during the update and reconnect after. If one asks for a code or a sign-in, you will be asked again."
+    );
+    assert_eq!(
+        warning(&[live("corp", true), live("lab", true), live("office", false)]).unwrap(),
+        "3 Tunnels are active (connected: corp, lab; still connecting: office). They go down during the update and reconnect after. If one asks for a code or a sign-in, you will be asked again."
     );
 }
 
