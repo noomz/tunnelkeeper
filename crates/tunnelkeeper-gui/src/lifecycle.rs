@@ -136,6 +136,21 @@ pub fn admin_script(cmds: &[Vec<String>]) -> String {
     format!("do shell script \"{lit}\" with administrator privileges")
 }
 
+/// macOS refuses `register` with code 1 for a moment after this process's own `unregister`
+/// (B31). Any path counts: Repair, and the Daemon stop before an update (B54).
+#[cfg(any(target_os = "macos", test))]
+pub const EPERM_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// V47: a `register` this soon after our own `unregister` retries code 1 before reading it as
+/// "disallowed in Login Items".
+#[cfg(any(target_os = "macos", test))]
+pub fn in_eperm_window(
+    last_unregister: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    last_unregister.is_some_and(|t| now.saturating_duration_since(t) < EPERM_WINDOW)
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::*;
 
@@ -238,16 +253,15 @@ mod mac {
             let Some(b) = self.bundle.clone().filter(|b| in_applications(b)) else {
                 return;
             };
-            let unregistered =
-                !matches!(sm::status(DAEMON), Status::NotRegistered | Status::NotFound)
-                    && match sm::unregister(DAEMON) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            eprintln!("unregister daemon: {e}");
-                            false
-                        }
-                    };
-            let r = register_after(unregistered);
+            if !matches!(sm::status(DAEMON), Status::NotRegistered | Status::NotFound)
+                && let Err(e) = unregister_daemon()
+            {
+                eprintln!("unregister daemon: {e}");
+            }
+            let r = register_after(in_eperm_window(
+                *lock(&UNREGISTERED_AT),
+                std::time::Instant::now(),
+            ));
             match &r {
                 Ok(()) => self.record(&b),
                 Err(e) => eprintln!("register daemon: {e}"),
@@ -262,6 +276,15 @@ mod mac {
     /// Right after our own `unregister`, macOS refuses `register` with code 1 (EPERM) for a
     /// moment (B31; T33 run: same call alone a few seconds later passes). Code 1 that outlasts
     /// the window is the real "disallowed in Login Items" (§C.gui quirks).
+    /// When this process last unregistered the Daemon (V47).
+    static UNREGISTERED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+    fn unregister_daemon() -> Result<(), sm::ServiceError> {
+        sm::unregister(DAEMON)?;
+        *lock(&UNREGISTERED_AT) = Some(std::time::Instant::now());
+        Ok(())
+    }
+
     fn register_after(unregistered: bool) -> Result<(), sm::ServiceError> {
         const TRIES: u32 = 10;
         const PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
@@ -299,7 +322,7 @@ mod mac {
         const BOUND: Duration = Duration::from_secs(20);
         const POLL: Duration = Duration::from_millis(200);
         if !matches!(sm::status(DAEMON), Status::NotRegistered | Status::NotFound) {
-            sm::unregister(DAEMON)
+            unregister_daemon()
                 .map_err(|e| format!("Could not stop the Tunnelkeeper Daemon ({e})."))?;
         }
         let start = Instant::now();
@@ -443,6 +466,29 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B54: the Restore after a failed update registers well after `stop_daemon`'s unregister,
+    /// in another call; the retry must still apply.
+    #[test]
+    fn v47_register_retries_after_any_own_unregister() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert!(
+            !in_eperm_window(None, now),
+            "never unregistered: code 1 = disallowed"
+        );
+        assert!(in_eperm_window(Some(now), now));
+        assert!(in_eperm_window(
+            now.checked_sub(Duration::from_secs(3)),
+            now
+        ));
+        assert!(!in_eperm_window(
+            now.checked_sub(EPERM_WINDOW + Duration::from_secs(1)),
+            now
+        ));
+        // A clock that reads earlier than the record still counts as recent.
+        assert!(in_eperm_window(Some(now + Duration::from_secs(1)), now));
+    }
 
     #[test]
     fn bundle_only_from_app_contents_macos() {

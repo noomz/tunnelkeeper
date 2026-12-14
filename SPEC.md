@@ -86,6 +86,8 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V44: GUI Settings never hide what needs the user: a prompt always opens its window; a failure of this GUI's own Connect click always reaches the user (status window, else a notification) even with progress window + failure notifications off. test: `settings_never_hide_prompts_or_own_failures` (L0).
 - V45: GUI Connect (menu, Settings, status-window Try again, notification Retry, Import Connect now) of a Profile whose Tunnel is live (not `failed`, not `disconnecting`) sends no `connect`, shows no "Connecting" note: opens that Tunnel's status window, which keeps watching it. Daemon `profile_busy` on `connect` (mirror behind) = same: no failure, window points at the live Tunnel. A refused `connect` never replaces a window that watches a live Tunnel. Other connect refusals in plain words, never a wire code (`engine_busy`, `route_overlap`, …). Settings Connect/Disconnect button: after this GUI's click it waits for the state change (max 3 s), then 1 s more before it acts again (a repeat click never undoes a fast connect). test: `connect_with_live_tunnel_opens_its_window`, `connect_refusal_in_plain_words` (L0; Settings button: manual GUI run macOS 27.2 VM 2026-12-12, real clicks: second click 1.1 s, 1.3 s, 1.6 s after Connect ignored, Tunnel stays up).
 - V46: browser SAML (T46): callback (GP `globalprotectcallback:`, Forti `http://127.0.0.1:8020/?id=`) answers only the one SAML prompt this GUI opened the default browser for, while that prompt is open + unexpired; ≤ 1 pending browser login per GUI (other SAML prompt meanwhile → built-in window); unbound callback dropped, length logged only; Linux cold launch with callback in argv → dropped + GUI re-execs without argv; 8020 listener bound only while a Forti browser login is pending, `127.0.0.1` only, closed after first `id`. Every HTTPS request the GUI makes itself to a Gateway (GP prelogin, Forti `auth_id`) follows V36: Profile pin → SPKI SHA-256 match only, no CA fallback; no pin → OS roots. Residual, not checkable: callback origin (any web page or local process can fire one while a login is pending = login-CSRF; browser leg unpinned). test: `browser_callback_binding`, `gui_https_pin_spki` (L0).
+- V47: GUI `register` of the Daemon within 30 s (`EPERM_WINDOW`) after any own `unregister` of this process (Repair, Daemon stop before an update) retries code 1 (≤ 10 × 500 ms) before reading it as disallowed. test: `v47_register_retries_after_any_own_unregister` (L0).
+- V48: update install failing after GUI quit (Sparkle no relaunch) → app reopened: GUI starts detached watchdog (own process group, outside bundle) at quit for install; waits while this app's installer (`…/Autoupdate <bundle id>`) runs (30 min cap, then nothing: never opens under running install, B12), 10 s for Sparkle's relaunch, then opens app if no GUI of this user runs → normal start registers Daemon + reconnects recorded Profiles; success path unchanged. test: `v48_watchdog_reopens_only_after_the_installer_ends_and_no_gui_runs` (L0).
 
 ## §T — tasks
 
@@ -93,12 +95,11 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 
 Order (user 2026-12-10, 2026-12-11, 2026-12-12): T57 T53 T54 T58 T55 T60 T61 T62 T63 T64 T51 T67 T68 T45 T52 T42 T48 T44 T46 T59 T65 T66. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
 
-Done rows (67: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T42 T43 T44 T45 T46 T47 T48 T49 T50 T51 T52 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T65 T67 T68) → [spec/T.done.md](spec/T.done.md).
+Done rows (68: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T42 T43 T44 T45 T46 T47 T48 T49 T50 T51 T52 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T65 T66 T67 T68) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
 
-| T66 | . | macOS update errors show Sparkle's own text ("…improperly signed… contact the app developer", T64) → our wording per error kind (signature, download, install), plain words; and run the Restore path live (install fails after Daemon stop → Daemon back + Tunnels reconnect, T61): make Autoupdate fail after ready-to-install in macOS VM | V38,I.pkg |
 
 ## §B — bugs
 
@@ -159,3 +160,5 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B51 | 2026-12-12 | GUI Connect of a Profile with a live Tunnel: status window replaced by "Could not connect" + raw `profile_busy` over the live Tunnel | V45,T60 |
 | B52 | 2026-12-12 | Settings header button turned Connect → Disconnect under the pointer after a ~1 s connect; a repeat click disconnected | V45,T60 |
 | B53 | 2026-12-13 | macOS Forti SAML with IP-literal gateway: wry `cookies_for_url` drops every cookie (`Url::domain()` None) → window never closes | V32,T67,T68 |
+| B54 | 2026-12-14 | Restore after failed install re-registered Daemon without B31 retry (unregister done earlier by `stop_daemon`) → EPERM, Daemon left down | V47,T66,§C.gui |
+| B55 | 2026-12-14 | install failing after GUI quit (root swap refused) → Sparkle never relaunches → Daemon unregistered, Tunnels down until user opens app | V48,T66,§C.gui |

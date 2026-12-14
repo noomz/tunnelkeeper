@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, NSObject, NSObjectProtocol};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+};
 use objc2_foundation::{NSBundle, NSDate, NSError, NSString};
 
 use crate::updates::{self, Choice, Event, Got};
@@ -19,6 +21,40 @@ type Reply = RcBlock<dyn Fn(isize)>;
 
 const NO_SPARKLE: &str = "This copy of Tunnelkeeper was built without the updater.";
 const NO_FEED: &str = "This copy of Tunnelkeeper has no valid update feed.";
+const NO_START: &str = "This copy of Tunnelkeeper could not start its updater.";
+const SPARKLE_DOMAIN: &str = "SUSparkleErrorDomain";
+
+/// `NSFileWriteNoPermissionError`.
+const COCOA_NO_WRITE: isize = 513;
+/// Sparkle nests the cause two deep (`SPUInstallerDriver`); a bound all the same.
+const CHAIN_MAX: usize = 6;
+
+/// The error and its underlying errors, outermost first; Sparkle's text goes to the log only
+/// (T66).
+fn chain_of(e: &NSError) -> Vec<updates::Cause> {
+    let mut out = Vec::new();
+    let mut log = format!("updates: {}", e.localizedDescription());
+    let mut cur: Option<Retained<NSError>> = Some(e.retain());
+    while let Some(err) = cur.take() {
+        if out.len() == CHAIN_MAX {
+            break;
+        }
+        let domain = err.domain().to_string();
+        let code = err.code();
+        log.push_str(&format!(" [{domain} {code}]"));
+        out.push(match domain.as_str() {
+            SPARKLE_DOMAIN => updates::Cause::Sparkle(code),
+            "NSCocoaErrorDomain" if code == COCOA_NO_WRITE => updates::Cause::NoWrite,
+            _ => updates::Cause::Other,
+        });
+        let info: Retained<AnyObject> = unsafe { msg_send![&*err, userInfo] };
+        let key = NSString::from_str("NSUnderlyingError");
+        let next: Option<Retained<AnyObject>> = unsafe { msg_send![&*info, objectForKey: &*key] };
+        cur = next.and_then(|o| o.downcast::<NSError>().ok());
+    }
+    eprintln!("{log}");
+    out
+}
 
 pub struct Ivars {
     on_event: OnEvent,
@@ -95,7 +131,9 @@ define_class!(
         #[unsafe(method(showUpdaterError:acknowledgement:))]
         fn error(&self, error: &NSError, ack: &DynBlock<dyn Fn()>) {
             self.ivars().pending.borrow_mut().take();
-            (self.ivars().on_event)(Event::Error(error.localizedDescription().to_string()));
+            (self.ivars().on_event)(Event::Error {
+                chain: chain_of(error),
+            });
             ack.call(());
         }
 
@@ -216,7 +254,10 @@ pub fn start(local_http: bool, on_event: OnEvent) -> Result<(), String> {
     // Downloads wait for the user's click too (SUAllowsAutomaticUpdates is off as well).
     let _: () = unsafe { msg_send![&*up, setAutomaticallyDownloadsUpdates: false] };
     let r: Result<(), Retained<NSError>> = unsafe { msg_send![&*up, startUpdater: _] };
-    r.map_err(|e| e.localizedDescription().to_string())?;
+    r.map_err(|e| {
+        chain_of(&e);
+        NO_START.to_owned()
+    })?;
     SHIM.with(|s| {
         *s.borrow_mut() = Some(Shim {
             updater: up,

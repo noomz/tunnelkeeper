@@ -113,7 +113,11 @@ mod sparkle_model {
             got: Got,
         },
         NotFound,
-        Error(String),
+        /// Sparkle gave up: the error and its underlying errors, outermost first. Sparkle's own
+        /// text goes to the log only (T66).
+        Error {
+            chain: Vec<Cause>,
+        },
         Downloading,
         Expected(u64),
         Received(u64),
@@ -245,18 +249,18 @@ mod sparkle_model {
                     }
                 }
                 Event::NotFound => self.stage = Stage::UpToDate,
-                Event::Error(why) => {
+                Event::Error { chain } => {
                     let restore = self.past_stop();
+                    let words = Problem::of(&chain, &self.stage).words();
                     self.approved = false;
                     self.question = None;
-                    let why = clean(&why);
                     if restore {
                         self.stage = Stage::Failed {
-                            why: format!("{why} The update was not installed."),
+                            why: format!("{words} {RESTORED}"),
                         };
                         return Effect::Restore;
                     }
-                    self.stage = Stage::Failed { why };
+                    self.stage = Stage::Failed { why: words.into() };
                 }
                 Event::Downloading => self.stage = Stage::Downloading { got: 0, total: 0 },
                 Event::Expected(n) => {
@@ -348,6 +352,143 @@ mod sparkle_model {
             }
             self.question.take_if(|q| q.armed()).map(Question::not_now)
         }
+    }
+
+    /// After an install that failed once the Daemon was stopped (Effect::Restore).
+    pub const RESTORED: &str = "The Daemon is starting again, and Tunnels that were up reconnect.";
+
+    /// What went wrong, as the user can act on it (T66: never Sparkle's own words).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Problem {
+        Check,
+        Download,
+        Unpack,
+        Signature,
+        Install,
+        NeedsAdmin,
+        NoPermission,
+        Cancelled,
+        /// Run from a disk image or a translocated copy.
+        Location,
+        Setup,
+        Other,
+    }
+
+    /// One error of the chain Sparkle reports (`NSUnderlyingErrorKey`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Cause {
+        /// An `SUError` (`SUSparkleErrorDomain`).
+        Sparkle(isize),
+        /// `NSCocoaErrorDomain` `NSFileWriteNoPermissionError`.
+        NoWrite,
+        Other,
+    }
+
+    impl Problem {
+        /// `SUError`s of Sparkle 2.10.1 `SUErrors.h`. The outer code names the phase only:
+        /// `SPUInstallerDriver` reports a bad signature as `SUInstallationError` over an
+        /// installer error over `SUValidationError` (T66 run), so the causes come first. No
+        /// Sparkle code, or an unknown one: by the stage the error came in.
+        pub fn of(chain: &[Cause], stage: &Stage) -> Self {
+            let codes = || {
+                chain.iter().filter_map(|c| match c {
+                    Cause::Sparkle(n) => Some(*n),
+                    _ => None,
+                })
+            };
+            if codes().any(|n| matches!(n, 2 | 3001 | 3002 | 4009)) {
+                return Self::Signature;
+            }
+            if chain.contains(&Cause::NoWrite) || codes().any(|n| n == 4012) {
+                return Self::NoPermission;
+            }
+            let top = match chain.first() {
+                Some(Cause::Sparkle(n)) => Some(*n),
+                _ => None,
+            };
+            match top {
+                Some(1 | 3..=7) => Self::Setup,
+                Some(1000 | 1002 | 1004) => Self::Check,
+                Some(1003 | 1005) => Self::Location,
+                Some(2000 | 2001) => Self::Download,
+                Some(3000) => Self::Unpack,
+                Some(4001 | 4008) => Self::NeedsAdmin,
+                Some(4007) => Self::Cancelled,
+                Some(4012) => Self::NoPermission,
+                Some(4000 | 4002..=4006 | 4010 | 4011) => Self::Install,
+                _ => match stage {
+                    Stage::Checking => Self::Check,
+                    Stage::Downloading { .. } => Self::Download,
+                    Stage::Extracting => Self::Unpack,
+                    Stage::Stopping | Stage::Installing => Self::Install,
+                    _ => Self::Other,
+                },
+            }
+        }
+
+        pub fn words(self) -> &'static str {
+            match self {
+                Self::Check => {
+                    "Tunnelkeeper could not check for updates. Check your internet connection, then click Check Now."
+                }
+                Self::Download => {
+                    "The update could not be downloaded. Check your internet connection, then click Check Now."
+                }
+                Self::Unpack => {
+                    "The downloaded update could not be opened. Click Check Now to download it again."
+                }
+                Self::Signature => {
+                    "The downloaded update failed the signature check, so Tunnelkeeper did not install it. Your copy is unchanged. If this happens again, please report it."
+                }
+                Self::Install => "The update could not be installed.",
+                Self::NeedsAdmin => {
+                    "The update needs an administrator's approval to install, and it was not given."
+                }
+                Self::NoPermission => {
+                    "Your account cannot replace Tunnelkeeper in its folder. Ask an administrator to update it."
+                }
+                Self::Cancelled => "The install was cancelled.",
+                Self::Location => {
+                    "Tunnelkeeper can update itself only from the Applications folder. Move it there, then open it again."
+                }
+                Self::Setup => {
+                    "This copy of Tunnelkeeper cannot update itself. Download the current version from GitHub."
+                }
+                Self::Other => {
+                    "Something went wrong with the update. Try again later with Check Now."
+                }
+            }
+        }
+    }
+
+    /// Run detached when the app quits for an install (B55): Sparkle does not reopen the app
+    /// when its swap fails after the quit, which would leave the Daemon unregistered and the
+    /// Tunnels down. Waits while this app's installer runs (never opens the app under an install
+    /// still going, B12; gives up after 30 min), gives Sparkle's own relaunch 10 s, then opens
+    /// the app if none of this user's GUIs runs: its start registers the Daemon and reconnects
+    /// the recorded Profiles. `$1`: installer pattern (`pgrep -f`), `$2`: the app bundle.
+    pub const WATCHDOG: &str = r#"uid=$(id -u)
+n=0
+while pgrep -f -- "$1" >/dev/null; do
+  n=$((n + 1))
+  [ "$n" -ge 900 ] && exit 0
+  sleep 2
+done
+sleep 10
+pgrep -x -U "$uid" tunnelkeeper-gui >/dev/null || exec open "$2"
+"#;
+
+    /// `sh -c WATCHDOG` arguments for this app: Sparkle's installer runs as
+    /// `…/Sparkle.framework/Versions/B/Autoupdate <bundle id> <home> <user>` (T66 run).
+    pub fn watchdog_args(app: &Path, bundle_id: &str) -> Vec<String> {
+        let id = bundle_id.replace('.', "\\.");
+        vec![
+            "-c".into(),
+            WATCHDOG.into(),
+            "tunnelkeeper-update-watchdog".into(),
+            format!("/Autoupdate {id}( |$)"),
+            app.to_string_lossy().into_owned(),
+        ]
     }
 
     /// The warning above Install and Relaunch; None when no Tunnel is live.
@@ -865,9 +1006,28 @@ pub mod app {
                 Effect::Proceed => proceed(app),
                 Effect::Exit => {
                     EXITING.store(true, Ordering::SeqCst);
+                    watchdog(app);
                     app.exit(0);
                 }
                 Effect::Restore => restore(app),
+            }
+        }
+
+        /// B55: reopens the app if the install fails after it quit.
+        fn watchdog(app: &AppHandle) {
+            use std::os::unix::process::CommandExt as _;
+            let Some(bundle) = crate::lifecycle::state(app).bundle().map(Path::to_path_buf) else {
+                return;
+            };
+            let r = std::process::Command::new("/bin/sh")
+                .args(watchdog_args(&bundle, &app.config().identifier))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .spawn();
+            if let Err(e) = r {
+                eprintln!("updates: watchdog: {e}");
             }
         }
 
