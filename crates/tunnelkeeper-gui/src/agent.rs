@@ -89,6 +89,9 @@ pub enum Cmd {
     /// Profiles whose Tunnel is live: the update warning and the reconnect record (T61).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     LiveProfiles(oneshot::Sender<Vec<String>>),
+    /// Live Tunnels with connected/connecting status for the update warning (T65).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    LiveTunnels(oneshot::Sender<Vec<LiveTunnel>>),
     /// Connect these once the Daemon answers: the Profiles up before an update (T61).
     ReconnectAfter(Vec<String>),
     /// A notification from outside the task (Linux release notice, T61).
@@ -237,6 +240,14 @@ fn live_tunnel(m: &Mirror, profile: &str) -> Option<TunnelId> {
         .map(|t| t.id.clone())
 }
 
+/// Live Tunnel summary for the macOS update warning (T65).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveTunnel {
+    pub profile: String,
+    pub connected: bool,
+}
+
 /// Profiles whose Tunnel is live, once each, sorted (T61).
 fn live_profiles(m: &Mirror) -> Vec<String> {
     let mut v: Vec<String> = m
@@ -247,6 +258,26 @@ fn live_profiles(m: &Mirror) -> Vec<String> {
     v.sort();
     v.dedup();
     v
+}
+
+/// Live Tunnels, once per Profile, sorted, with whether each is connected (T65).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn live_tunnels(m: &Mirror) -> Vec<LiveTunnel> {
+    let mut by_profile: BTreeMap<String, bool> = BTreeMap::new();
+    for t in m
+        .tunnels()
+        .filter(|t| !matches!(t.state, TunnelState::Failed | TunnelState::Disconnecting))
+    {
+        let connected = matches!(t.state, TunnelState::Up | TunnelState::Reauth);
+        by_profile
+            .entry(t.profile.clone())
+            .and_modify(|c| *c |= connected)
+            .or_insert(connected);
+    }
+    by_profile
+        .into_iter()
+        .map(|(profile, connected)| LiveTunnel { profile, connected })
+        .collect()
 }
 
 // ---- the task ----
@@ -467,6 +498,7 @@ impl<U: Ui> Agent<U> {
                         let _ = reply.send(vec!["The Daemon is not reachable.".into()]);
                     }
                     Some(Cmd::LiveProfiles(reply)) => { let _ = reply.send(Vec::new()); }
+                    Some(Cmd::LiveTunnels(reply)) => { let _ = reply.send(Vec::new()); }
                     Some(Cmd::ReconnectAfter(v)) => self.after_update = v,
                     Some(Cmd::Notify(n)) => self.ui.notify(n),
                     Some(_) => {}
@@ -528,6 +560,9 @@ impl<U: Ui> Agent<U> {
             Cmd::Prefs(p) => self.prefs = p,
             Cmd::LiveProfiles(reply) => {
                 let _ = reply.send(live_profiles(c.mirror()));
+            }
+            Cmd::LiveTunnels(reply) => {
+                let _ = reply.send(live_tunnels(c.mirror()));
             }
             Cmd::ReconnectAfter(v) => {
                 for p in v {

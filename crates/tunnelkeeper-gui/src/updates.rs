@@ -43,6 +43,7 @@ mod sparkle_model {
     use serde::Serialize;
 
     use super::RECONNECT;
+    use crate::agent::LiveTunnel;
     use crate::model::clean;
 
     const NOTES_MAX: usize = 20;
@@ -349,21 +350,49 @@ mod sparkle_model {
         }
     }
 
-    /// The warning above Install and Relaunch; None when no Tunnel is up.
-    pub fn warning(live: &[String]) -> Option<String> {
-        let again = "If it asks for a code or a sign-in, you will be asked again.";
-        match live {
-            [] => None,
-            [one] => Some(format!(
-                "1 Tunnel is connected ({one}). It goes down during the update and reconnects after. {again}"
-            )),
-            many => Some(format!(
-                "{} Tunnels are connected ({}). They go down during the update and reconnect after. {}",
-                many.len(),
-                many.join(", "),
-                again.replace("it asks", "one asks")
-            )),
+    /// The warning above Install and Relaunch; None when no Tunnel is live.
+    pub fn warning(live: &[LiveTunnel]) -> Option<String> {
+        if live.is_empty() {
+            return None;
         }
+        let connected: Vec<&str> = live
+            .iter()
+            .filter(|t| t.connected)
+            .map(|t| t.profile.as_str())
+            .collect();
+        let connecting: Vec<&str> = live
+            .iter()
+            .filter(|t| !t.connected)
+            .map(|t| t.profile.as_str())
+            .collect();
+        let again_one = "If it asks for a code or a sign-in, you will be asked again.";
+        let again_many = "If one asks for a code or a sign-in, you will be asked again.";
+        let msg = match (connected.as_slice(), connecting.as_slice()) {
+            ([], []) => return None,
+            ([one], []) => format!(
+                "1 Tunnel is connected ({one}). It goes down during the update and reconnects after. {again_one}"
+            ),
+            (many, []) => format!(
+                "{} Tunnels are connected ({}). They go down during the update and reconnect after. {again_many}",
+                many.len(),
+                many.join(", ")
+            ),
+            ([], [one]) => format!(
+                "1 Tunnel is still connecting ({one}). It goes down during the update and reconnects after. {again_one}"
+            ),
+            ([], many) => format!(
+                "{} Tunnels are still connecting ({}). They go down during the update and reconnect after. {again_many}",
+                many.len(),
+                many.join(", ")
+            ),
+            (c, s) => format!(
+                "{} Tunnels are active (connected: {}; still connecting: {}). They go down during the update and reconnect after. {again_many}",
+                live.len(),
+                c.join(", "),
+                s.join(", ")
+            ),
+        };
+        Some(msg)
     }
 
     /// The release notes as plain lines: `<li>` items, else the text's lines. Never markup (the page
@@ -679,6 +708,13 @@ pub mod app {
         rx.await.unwrap_or_default()
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    async fn live_tunnels(app: &AppHandle) -> Vec<crate::agent::LiveTunnel> {
+        let (tx, rx) = oneshot::channel();
+        windows::send(app, Cmd::LiveTunnels(tx));
+        rx.await.unwrap_or_default()
+    }
+
     #[tauri::command]
     pub async fn updates_view(app: AppHandle) -> Result<View, ()> {
         let version = app.package_info().version.to_string();
@@ -693,7 +729,7 @@ pub mod app {
             });
             let s = rx.await.ok().flatten();
             let warning = if matches!(stage, Stage::Available { .. } | Stage::Ready { .. }) {
-                warning(&live(&app).await)
+                warning(&live_tunnels(&app).await)
             } else {
                 None
             };

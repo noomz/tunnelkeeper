@@ -129,7 +129,7 @@ function drawMacUpdates(v) {
       drawCard("badge-new.png", "Downloading the update…", s.total ? Math.min(100, Math.round((s.got * 100) / s.total)) + " %" : "");
       break;
     case "extracting": drawCard("badge-new.png", "Preparing the update…", ""); break;
-    case "stopping": drawCard("badge-new.png", "Stopping the Daemon…", "Connected Tunnels go down now and reconnect after the update."); break;
+    case "stopping": drawCard("badge-new.png", "Stopping the Daemon…", "Active Tunnels go down now and reconnect after the update."); break;
     case "installing": drawCard("badge-new.png", "Installing the update…", "Tunnelkeeper opens again when it is done."); break;
     case "failed": drawCard("badge-ok.png", have, last); err = s.why; busy = false; break;
   }

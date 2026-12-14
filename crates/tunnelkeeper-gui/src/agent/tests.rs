@@ -1208,3 +1208,40 @@ async fn live_profiles_are_the_live_tunnels() {
     rig.tx.send(Cmd::LiveProfiles(tx)).unwrap();
     assert_eq!(rx.await.unwrap(), ["alpha", "corp"]);
 }
+
+/// T65: `Cmd::LiveTunnels` distinguishes connected (`Up`, `Reauth`) from still-connecting states
+/// (`Connecting`, `Configuring`, `NeedsInput`, `Reconnecting`) and excludes `Failed`/`Disconnecting`.
+#[tokio::test]
+async fn live_tunnels_distinguishes_connected_and_connecting() {
+    let rig = Rig::new();
+    let ts = vec![
+        tunnel(1, "corp", TunnelState::Up),
+        tunnel(2, "reauth", TunnelState::Reauth),
+        tunnel(3, "conn", TunnelState::Connecting),
+        tunnel(4, "conf", TunnelState::Configuring),
+        tunnel(5, "office", TunnelState::NeedsInput),
+        tunnel(6, "reconn", TunnelState::Reconnecting),
+        tunnel(7, "home", TunnelState::Failed),
+        tunnel(8, "lab", TunnelState::Disconnecting),
+    ];
+    let _d = Peer::accept(&rig.listener, snapshot(ts, vec![], vec![])).await;
+    attached(&rig).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    rig.tx.send(Cmd::LiveTunnels(tx)).unwrap();
+    let live = rx.await.unwrap();
+    let expected = [
+        ("conf", false),
+        ("conn", false),
+        ("corp", true),
+        ("office", false),
+        ("reauth", true),
+        ("reconn", false),
+    ]
+    .into_iter()
+    .map(|(profile, connected)| LiveTunnel {
+        profile: profile.into(),
+        connected,
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(live, expected);
+}
