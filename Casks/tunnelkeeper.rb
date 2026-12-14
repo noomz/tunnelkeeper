@@ -1,8 +1,8 @@
 # Homebrew cask (SPEC §C.pkg, T34). Tap: brew tap noomz/tunnelkeeper https://github.com/noomz/tunnelkeeper
 # version + sha256 are stamped from the released dmg by packaging/macos/cask.sh.
 cask "tunnelkeeper" do
-  version "0.1.1"
-  sha256 "35fe875b789c25c8a32209794f2d76a431387fdb88ba389d53c9acf7d4515d00"
+  version "0.1.2"
+  sha256 "647ba9c1f1430216531d1404b7a7c99ab2b64bc748f69f14c5e49b553a285f3d"
 
   url "https://github.com/noomz/tunnelkeeper/releases/download/v#{version}/Tunnelkeeper-#{version}-arm64.dmg"
   name "Tunnelkeeper"
