@@ -92,11 +92,11 @@ Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike record
 
 Order (user 2026-12-10, 2026-12-11, 2026-12-12): T57 T53 T54 T58 T55 T60 T61 T62 T63 T64 T51 T67 T68 T45 T52 T42 T48 T44 T46 T59 T65 T66. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
 
-Done rows (65: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T42 T43 T45 T47 T48 T49 T50 T51 T52 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T65 T67 T68) → [spec/T.done.md](spec/T.done.md).
+Done rows (66: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T42 T43 T44 T45 T47 T48 T49 T50 T51 T52 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T65 T67 T68) → [spec/T.done.md](spec/T.done.md).
 
 | id | status | task | cites |
 |---|---|---|---|
-| T44 | . | L2 local macOS 27: IPsec (V20, V34 charon, ESP data both ways) + openvpn-as vs L1 images on a Gateway host the Mac under test can reach: pick one (bridged Tart, Linux test box, other); start from `.scratch/t44/` (IKEv2 up, VIP, routes, V20, charon crash passed vs OrbStack container; ESP data and AS not); Gateway pin reverted after kill -9 (V1; L2 fakes are local → pin skipped) | V1,V20,V34,I.ci |
+
 | T46 | . | GUI SAML browser-first: GP own prelogin with browser flag → default browser → `globalprotectcallback:` bound to one open GP SAML prompt (none / several → `?`); Forti `redirect=1` → `http://127.0.0.1:8020/?id=` → `/remote/saml/auth_id` → `SVPNCOOKIE` (Profile flag `?`, GUI-side pin trust `?`; flow from memory, verify vs source/Gateway); Linux argv callback exposure mitigation; fallback = T32 window | V32,I.profile,I.api |
 | T66 | . | macOS update errors show Sparkle's own text ("…improperly signed… contact the app developer", T64) → our wording per error kind (signature, download, install), plain words; and run the Restore path live (install fails after Daemon stop → Daemon back + Tunnels reconnect, T61): make Autoupdate fail after ready-to-install in macOS VM | V38,I.pkg |
 

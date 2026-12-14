@@ -1,4 +1,6 @@
-//! One test's world: the lo0 alias Gateway, its fake, the Daemon.
+//! One test's world: the lo0 alias Gateway, its fake, the Daemon; or, for
+//! the local-only tests (T44), the Daemon alone against a Gateway host on
+//! the LAN (`TK_L2_REMOTE`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +21,7 @@ pub const GATEWAY: &str = "10.231.0.1";
 pub struct Lab<F> {
     pub daemon: Daemon,
     pub fake: F,
-    _alias: Alias,
+    _alias: Option<Alias>,
     done: Arc<AtomicBool>,
 }
 
@@ -66,12 +68,26 @@ impl Lab<Openconnect> {
     }
 }
 
+impl Lab<()> {
+    /// The Daemon only; the Gateway is the LAN host ci/l2/local.sh set up
+    /// (`TK_L2_REMOTE`, its address). Not local, so the Daemon pins it.
+    pub fn remote() -> (Self, String) {
+        let gw = std::env::var("TK_L2_REMOTE")
+            .expect("TK_L2_REMOTE unset: run through ci/l2/local.sh with a Gateway host");
+        (Self::build(false, || ()), gw)
+    }
+}
+
 impl<F> Lab<F> {
     fn with(fake: impl FnOnce() -> F) -> Self {
+        Self::build(true, fake)
+    }
+
+    fn build(local: bool, fake: impl FnOnce() -> F) -> Self {
         assert!(is_root(), "L2 needs root");
         let done = Arc::new(AtomicBool::new(false));
         watchdog(done.clone());
-        let alias = Alias::new();
+        let alias = local.then(Alias::new);
         let fake = fake();
         let daemon = Daemon::start();
         Self {
