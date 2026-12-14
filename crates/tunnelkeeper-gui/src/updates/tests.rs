@@ -150,12 +150,14 @@ fn finished_answers_stay_after_dismiss_questions_do_not() {
     t.on(Event::NotFound);
     t.on(Event::Dismissed);
     assert_eq!(t.stage(), &Stage::UpToDate);
-    t.on(Event::Error("feed \u{202e}down".into()));
+    t.on(Event::Error {
+        chain: sparkle(&[1002]),
+    });
     t.on(Event::Dismissed);
     assert_eq!(
         t.stage(),
         &Stage::Failed {
-            why: "feed down".into()
+            why: Problem::Check.words().into()
         }
     );
     t.on(found("0.2.0", true));
@@ -191,15 +193,32 @@ fn failure_after_the_stop_restores() {
     let mut t = Tracker::new(Stage::Idle);
     t.on(found("0.2.0", true));
     t.approve();
-    assert_eq!(t.on(Event::Error("download failed".into())), Effect::None);
-    let mut t = Tracker::new(Stage::Idle);
-    t.on(Event::Ready);
-    t.approve();
-    assert_eq!(t.on(Event::Error("cancelled".into())), Effect::Restore);
+    assert_eq!(
+        t.on(Event::Error {
+            chain: sparkle(&[2001])
+        }),
+        Effect::None
+    );
     assert_eq!(
         t.stage(),
         &Stage::Failed {
-            why: "cancelled The update was not installed.".into()
+            why: Problem::Download.words().into()
+        },
+        "before the stop: nothing to restore, no restore words"
+    );
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(Event::Ready);
+    t.approve();
+    assert_eq!(
+        t.on(Event::Error {
+            chain: sparkle(&[4005])
+        }),
+        Effect::Restore
+    );
+    assert_eq!(
+        t.stage(),
+        &Stage::Failed {
+            why: "The update could not be installed. The Daemon is starting again, and Tunnels that were up reconnect.".into()
         }
     );
     let mut t = Tracker::new(Stage::Idle);
@@ -207,7 +226,9 @@ fn failure_after_the_stop_restores() {
     t.approve();
     t.on(Event::Installing { terminated: false });
     assert_eq!(
-        t.on(Event::Error("installer failed".into())),
+        t.on(Event::Error {
+            chain: vec![Cause::Other]
+        }),
         Effect::Restore
     );
     let mut t = Tracker::new(Stage::Idle);
@@ -216,6 +237,128 @@ fn failure_after_the_stop_restores() {
     t.on(Event::Installing { terminated: false });
     assert_eq!(t.on(Event::Dismissed), Effect::None);
     assert_eq!(t.stage(), &Stage::Installing);
+}
+
+fn sparkle(codes: &[isize]) -> Vec<Cause> {
+    codes.iter().map(|c| Cause::Sparkle(*c)).collect()
+}
+
+/// The outer code names the phase; the cause decides (Sparkle 2.10.1 `_reportInstallerError`).
+#[test]
+fn the_cause_under_the_phase_decides() {
+    let s = Stage::Idle;
+    assert_eq!(
+        Problem::of(&sparkle(&[4005, 4005, 3002]), &s),
+        Problem::Signature
+    );
+    assert_eq!(Problem::of(&sparkle(&[4005, 3001]), &s), Problem::Signature);
+    assert_eq!(
+        Problem::of(
+            &[Cause::Sparkle(4005), Cause::Sparkle(4005), Cause::NoWrite],
+            &s
+        ),
+        Problem::NoPermission
+    );
+    assert_eq!(
+        Problem::of(&sparkle(&[4012, 4005]), &s),
+        Problem::NoPermission
+    );
+    // Installer connection lost (generic SUInstallationError, cause in another domain).
+    assert_eq!(
+        Problem::of(&[Cause::Sparkle(4005), Cause::Other], &s),
+        Problem::Install
+    );
+    assert_eq!(Problem::of(&sparkle(&[3000, 4005]), &s), Problem::Unpack);
+}
+
+/// T66: Sparkle's own words never reach the page; each `SUError` of `SUErrors.h` (Sparkle
+/// 2.10.1) has ours.
+#[test]
+fn every_sparkle_error_code_has_our_words() {
+    let idle = Stage::Idle;
+    let table: &[(&[isize], Problem)] = &[
+        (&[2, 3001, 3002, 4009], Problem::Signature),
+        (&[1, 3, 4, 5, 6, 7], Problem::Setup),
+        (&[1000, 1002, 1004], Problem::Check),
+        (&[1003, 1005], Problem::Location),
+        (&[2000, 2001], Problem::Download),
+        (&[3000], Problem::Unpack),
+        (&[4001, 4008], Problem::NeedsAdmin),
+        (&[4007], Problem::Cancelled),
+        (&[4012], Problem::NoPermission),
+        (
+            &[4000, 4002, 4003, 4004, 4005, 4006, 4010, 4011],
+            Problem::Install,
+        ),
+        (&[1001, 1006, 1007, 5000, 9999], Problem::Other),
+    ];
+    for (codes, want) in table {
+        for c in *codes {
+            assert_eq!(Problem::of(&sparkle(&[*c]), &idle), *want, "code {c}");
+        }
+    }
+    // T64 run: a tampered edSignature showed "…improperly signed… contact the app developer".
+    let mut t = Tracker::new(Stage::Idle);
+    t.on(found("0.2.0", true));
+    t.approve();
+    t.on(Event::Downloading);
+    t.on(Event::Extracting);
+    // Sparkle 2.10.1 `SPUInstallerDriver`: SUInstallationError over the installer error over
+    // SUValidationError.
+    assert_eq!(
+        t.on(Event::Error {
+            chain: sparkle(&[4005, 4005, 3002])
+        }),
+        Effect::None
+    );
+    let Stage::Failed { why } = t.stage() else {
+        panic!("{:?}", t.stage())
+    };
+    assert!(why.contains("signature check"), "{why}");
+    assert!(!why.contains("developer"), "{why}");
+}
+
+/// Another domain (or a code Sparkle adds later): by the stage the error came in.
+#[test]
+fn foreign_errors_read_by_stage() {
+    for (stage, want) in [
+        (Stage::Checking, Problem::Check),
+        (Stage::Downloading { got: 0, total: 0 }, Problem::Download),
+        (Stage::Extracting, Problem::Unpack),
+        (Stage::Stopping, Problem::Install),
+        (Stage::Installing, Problem::Install),
+        (Stage::Idle, Problem::Other),
+        (Stage::UpToDate, Problem::Other),
+    ] {
+        assert_eq!(Problem::of(&[], &stage), want, "{stage:?}");
+        assert_eq!(Problem::of(&[Cause::Other], &stage), want, "{stage:?}");
+        assert_eq!(Problem::of(&sparkle(&[424_242]), &stage), want, "{stage:?}");
+    }
+}
+
+#[test]
+fn our_words_are_plain() {
+    use Problem::*;
+    for p in [
+        Check,
+        Download,
+        Unpack,
+        Signature,
+        Install,
+        NeedsAdmin,
+        NoPermission,
+        Cancelled,
+        Location,
+        Setup,
+        Other,
+    ] {
+        let w = p.words();
+        assert!(w.ends_with('.'), "{p:?}");
+        assert!(w.len() < 200, "{p:?}");
+        for jargon in ["Sparkle", "appcast", "EdDSA", "SU", "error"] {
+            assert!(!w.contains(jargon), "{p:?}: {jargon}");
+        }
+    }
 }
 
 #[test]
@@ -402,4 +545,58 @@ fn release_check_once_a_day_and_one_notice_per_version() {
                 .into()
         )
     );
+}
+
+/// V48 / B55: the real script with stub `pgrep` / `sleep` / `open`.
+#[test]
+fn v48_watchdog_reopens_only_after_the_installer_ends_and_no_gui_runs() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let run = |installer_polls: u32, gui: bool| -> Option<String> {
+        let d = tempfile::tempdir().unwrap();
+        let stub = |name: &str, body: &str| {
+            let p = d.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let dir = d.path().display().to_string();
+        stub("sleep", ":");
+        stub("open", &format!("printf '%s' \"$1\" > '{dir}/opened'"));
+        // -f: this app's installer, running for `installer_polls` checks; -x: the GUI.
+        stub(
+            "pgrep",
+            &format!(
+                "case \"$1\" in\n -f) n=$(cat '{dir}/n' 2>/dev/null || echo 0); echo $((n + 1)) > '{dir}/n'; [ \"$n\" -lt {installer_polls} ];;\n *) {};;\nesac",
+                if gui { "exit 0" } else { "exit 1" }
+            ),
+        );
+        let args = watchdog_args(
+            Path::new("/Applications/Tunnelkeeper.app"),
+            "space.noomz.tunnelkeeper",
+        );
+        let st = std::process::Command::new("/bin/sh")
+            .args(&args)
+            .env("PATH", format!("{dir}:/usr/bin:/bin"))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        std::fs::read_to_string(d.path().join("opened")).ok()
+    };
+    assert_eq!(
+        run(3, false).as_deref(),
+        Some("/Applications/Tunnelkeeper.app")
+    );
+    assert_eq!(
+        run(0, false).as_deref(),
+        Some("/Applications/Tunnelkeeper.app"),
+        "installer already gone"
+    );
+    assert_eq!(run(3, true), None, "Sparkle relaunched the app");
+    assert_eq!(
+        run(5000, false),
+        None,
+        "installer still running after 30 min: never opened under it"
+    );
+    let a = watchdog_args(Path::new("/A b/T.app"), "space.noomz.tunnelkeeper");
+    assert_eq!(a[3], "/Autoupdate space\\.noomz\\.tunnelkeeper( |$)");
+    assert_eq!(a[4], "/A b/T.app");
 }
