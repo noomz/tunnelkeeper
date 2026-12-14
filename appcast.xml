@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Tunnelkeeper</title>
+    <link>https://noomz.github.io/tunnelkeeper/appcast.xml</link>
+    <description>Tunnelkeeper for macOS: updates</description>
+    <language>en</language>
+    <item>
+      <title>Tunnelkeeper 0.1.2</title>
+      <pubDate>Mon, 14 Dec 2026 10:38:00 +0000</pubDate>
+      <sparkle:version>0.1.2</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description>&lt;ul&gt;&lt;li&gt;This is the first version that can update itself. Settings › Updates checks for updates and shows what’s new. Click Install and Relaunch to install the update.&lt;/li&gt;&lt;li&gt;Tunnels that were connected before the update reconnect afterward. Update messages explain errors in plain language.&lt;/li&gt;&lt;li&gt;GlobalProtect and Forti SAML support sign-in through your default browser.&lt;/li&gt;&lt;li&gt;The Settings window includes Profiles, saved credentials, and import and delete options.&lt;/li&gt;&lt;li&gt;A window shows connection progress, and notifications are clearer.&lt;/li&gt;&lt;li&gt;Fixed issues with DNS on Linux, stopping Engines, and Forti SAML when the gateway is specified by IP address.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/noomz/tunnelkeeper/releases/download/v0.1.2/Tunnelkeeper-0.1.2-arm64.dmg" length="18357992" type="application/octet-stream" sparkle:edSignature="RC+fIKtpE2cK98IhSnySxzE6l5Sds+Lw/NM3LNguI7dXTMmjdk/PoMcgn6k5VTtlhv8ykMY4RHfuvMzZGZUYAQ=="/>
+    </item>
+  </channel>
+</rss>
