@@ -365,6 +365,36 @@ async fn saved_values_never_answer_another_clients_prompt() {
     assert!(done.await.unwrap().is_empty());
 }
 
+/// B56: another Client that answers its prompt at once (CLI `connect` with saved values) raises
+/// no "needs input" notification; one still open after the grace does.
+#[tokio::test]
+async fn other_clients_prompt_answered_at_once_is_not_announced() {
+    let mut rig = Rig::new();
+    let t = tunnel(1, "corp", TunnelState::Connecting);
+    let mut d = Peer::accept(&rig.listener, snapshot(vec![t], vec![], vec![])).await;
+    let p = prompt(1, 1, Some(99), password());
+    let id = p.id.clone();
+    d.event(Event::Prompt(p)).await;
+    d.event(Event::PromptClosed {
+        id: id.clone(),
+        outcome: PromptOutcome::Answered,
+        by: Some(99),
+    })
+    .await;
+    let end = tokio::time::Instant::now() + Duration::from_millis(800);
+    while let Ok(Some(e)) = tokio::time::timeout_at(end, rig.ev.recv()).await {
+        assert!(
+            !matches!(e, Ev::Note(_)),
+            "announced an answered prompt: {e:?}"
+        );
+    }
+    // Still open after the grace: announced once.
+    let p = prompt(2, 1, Some(99), password());
+    d.event(Event::Prompt(p)).await;
+    let note = Note::Prompt("corp".into(), tunnelkeeper_api::wire::PromptKind::Password);
+    assert_eq!(rig.ev().await, Ev::Note(note));
+}
+
 /// A mid-life prompt of another Client's Tunnel takes focus, but is not answered silently.
 #[tokio::test]
 async fn midlife_prompt_of_another_client_waits_for_submit() {

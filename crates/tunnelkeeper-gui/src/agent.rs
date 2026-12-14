@@ -123,6 +123,12 @@ pub enum Cmd {
 
 /// Wait between attempts to reach the Daemon.
 const RETRY: Duration = Duration::from_secs(2);
+/// Another Client's prompt is announced only if still open after this long (B56): a Client that
+/// answers from saved values (CLI `connect`) closes it in milliseconds.
+#[cfg(not(test))]
+const NOTE_GRACE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const NOTE_GRACE: Duration = Duration::from_millis(300);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 // ---- vault thread ----
@@ -314,6 +320,8 @@ struct Open {
     auto: bool,
     /// Show the window once filled.
     show: bool,
+    /// When to post its "needs input" notification, if still open (B56).
+    note_at: Option<Instant>,
     filling: bool,
     errors: Vec<String>,
     waiting: Vec<oneshot::Sender<Option<View>>>,
@@ -468,17 +476,27 @@ impl<U: Ui> Agent<U> {
                 }
                 continue;
             };
+            let note_at = self.next_note();
             tokio::select! {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { return };
                     self.command(cmd, c).await;
                 }
+                () = async {
+                    match note_at {
+                        Some(t) => tokio::time::sleep_until(t).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.due_notes(c.mirror()),
                 u = c.next_update() => match u {
                     Ok(Update::Event(e)) => self.event(e, c).await,
                     Ok(Update::Resynced) => self.resynced(c.mirror()),
                     Err(e) => {
                         self.down(&e, Some(c.mirror()));
-                        tokio::time::sleep(RETRY).await;
+                        // Commands get their "Daemon down" answers during the pause, not after it.
+                        if !self.wait(&mut rx).await {
+                            return;
+                        }
                         continue;
                     }
                 },
@@ -1016,9 +1034,6 @@ impl<U: Ui> Agent<U> {
         }
         let focus = self.tracker.takes_focus(m, &p);
         let profile = profile_of(m, &p.tunnel);
-        if !focus {
-            self.ui.notify(Note::Prompt(profile.clone(), p.kind));
-        }
         let id = p.id.clone();
         let open = Open {
             profile,
@@ -1028,6 +1043,7 @@ impl<U: Ui> Agent<U> {
             fill: None,
             has_store: false,
             show: focus,
+            note_at: (!focus).then(|| Instant::now() + NOTE_GRACE),
             filling: false,
             errors: Vec::new(),
             waiting: Vec::new(),
@@ -1035,6 +1051,27 @@ impl<U: Ui> Agent<U> {
         self.open.insert(id.clone(), open);
         if focus {
             self.fill(&id);
+        }
+    }
+
+    fn next_note(&self) -> Option<Instant> {
+        self.open.values().filter_map(|o| o.note_at).min()
+    }
+
+    /// Posts the "needs input" notifications whose grace ran out on a prompt still open.
+    fn due_notes(&mut self, m: &Mirror) {
+        let now = Instant::now();
+        let mut due = Vec::new();
+        for (id, o) in &mut self.open {
+            if o.note_at.is_some_and(|t| t <= now) {
+                o.note_at = None;
+                if m.prompt(id).is_some() {
+                    due.push(Note::Prompt(o.profile.clone(), o.info.kind));
+                }
+            }
+        }
+        for n in due {
+            self.ui.notify(n);
         }
     }
 
@@ -1047,6 +1084,7 @@ impl<U: Ui> Agent<U> {
             return;
         };
         o.show = true;
+        o.note_at = None;
         if o.fill.is_some() {
             self.show(id);
         } else {
