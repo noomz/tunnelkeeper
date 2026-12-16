@@ -90,17 +90,19 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V48: update install failing after GUI quit (Sparkle no relaunch) → app reopened: GUI starts detached watchdog (own process group, outside bundle) at quit for install; waits while this app's installer (`…/Autoupdate <bundle id>`) runs (30 min cap, then nothing: never opens under running install, B12), 10 s for Sparkle's relaunch, then opens app if no GUI of this user runs → normal start registers Daemon + reconnects recorded Profiles; success path unchanged. test: `v48_watchdog_reopens_only_after_the_installer_ends_and_no_gui_runs` (L0).
 - V49: GUI "needs input" notification for another Client's prompt only if that prompt is still open 3 s after it appeared (`NOTE_GRACE`); prompt answered or closed sooner (CLI `connect` answering from saved values) → no notification; opened from the menu → none. Own and Daemon-raised prompts unchanged (window). test: `other_clients_prompt_answered_at_once_is_not_announced` (L0).
 
+- V50: One-time KWI standalone acceptance (T70 only, not recurring L4) requires macOS 27 never provisioned with FortiClient, bundled charon, fresh internal TCP via IPsec + expected DNS, Keychain reconnect, post-reboot connect and disconnect cleanup. `up` alone or quitting the GUI ≠ proof. test: "KWI standalone acceptance" (L4, docs/l4-kwi.md).
+
 ## §T — tasks
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Order (user 2026-12-10, 2026-12-11, 2026-12-12): T57 T53 T54 T58 T55 T60 T61 T62 T63 T64 T51 T67 T68 T45 T52 T42 T48 T44 T46 T59 T65 T66. `build --next` = first id here with status `.` or `~`; open rows not listed come after, lowest number first. New rows → place them here (spec skill).
+Order (KWI standalone): T69 T70.
 
-Done rows (68: T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23 T24 T25 T26 T27 T28 T29 T30 T31 T32 T33 T34 T35 T36 T37 T38 T39 T40 T41 T42 T43 T44 T45 T46 T47 T48 T49 T50 T51 T52 T53 T54 T55 T56 T57 T58 T59 T60 T61 T62 T63 T64 T65 T66 T67 T68) → [spec/T.done.md](spec/T.done.md).
+Done rows (69: T1–T69) → [spec/T.done.md](spec/T.done.md). Read only for a specific completed task.
 
 | id | status | task | cites |
 |---|---|---|---|
-
+| T70 | . | After T69, operator-authorized one-time V50 run per `docs/l4-kwi.md`. Append dated sanitized results to `docs/evidence/kwi-standalone.md`. Coexistence diagnostic only, never gates. `x` requires clean cases pass + `bash ci/invariant_xref.sh`; missing clean evidence or failure → stop. | V2,V3,V5,V6,V12,V19,V20,V22,V23,V33,V35,V42,V50,I.cli,I.profile,I.engine,I.os,I.keychain,I.pkg |
 
 ## §B — bugs
 
