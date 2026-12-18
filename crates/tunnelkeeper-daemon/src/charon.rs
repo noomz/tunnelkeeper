@@ -604,10 +604,11 @@ impl Actor {
                 else {
                     return self.fail(id, FailureClass::Unclassified);
                 };
+                // V51: charon logs the XAuth/EAP identity (B59).
                 lock(&self.secrets)
                     .entry(id.clone())
                     .or_default()
-                    .push(password.clone());
+                    .extend([user.clone(), password.clone()]);
                 s.step = Step::Connecting;
                 if let Err(e) = self.connect(id, &user, &password).await {
                     tracing::warn!(tunnel = %id.0, error = %e, "charon refused the connection");
