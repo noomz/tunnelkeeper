@@ -13,6 +13,7 @@
 
 pub mod daemon;
 pub mod host;
+pub mod ikev2;
 pub mod lab;
 pub mod openconnect;
 pub mod openvpn;

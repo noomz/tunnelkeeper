@@ -4,6 +4,9 @@
 #   ci/l2/local.sh [test filter]          in a throwaway Tart VM (default)
 #   ci/l2/local.sh --host [test filter]   on this Mac: changes its routes and DNS, cuts its network
 #                                         during the Full-tunnel tests; asks first
+#   ci/l2/local.sh --bridged <iface> [test filter]
+#                                         VM bridged to this Mac's <iface> (BSD name, e.g. en0):
+#                                         on the Gateway host's LAN, so local_onlink runs (V52, T72)
 #
 # The VM is cloned from TK_L2_IMAGE, booted headless, tested over SSH (the image's default admin
 # login), and deleted at the end (TK_L2_KEEP=1 keeps it). Needs tart, sshpass; see ci/l2/run.sh.
@@ -18,8 +21,16 @@ image=${TK_L2_IMAGE:-ghcr.io/cirruslabs/macos-golden-gate-vanilla:27.2}
 vm=tk-l2-local
 die() { printf 'l2-local: %s\n' "$*" >&2; exit 1; }
 
-host=
-[ "${1:-}" = --host ] && { host=1; shift; }
+host='' bridged=''
+while :; do
+  case "${1:-}" in
+    --host) host=1; shift ;;
+    --bridged) bridged=${2:?--bridged needs an interface}; shift 2 ;;
+    *) break ;;
+  esac
+done
+[ -z "$host" ] || [ -z "$bridged" ] || die "--host and --bridged exclude each other"
+[ -z "$bridged" ] || [ -n "${TK_L2_REMOTE_SSH:-}" ] || die "--bridged needs the Gateway host (TK_L2_REMOTE_SSH, TK_L2_REMOTE)"
 "$repo/ci/l2/run.sh" prepare
 kit=${TK_L2_KIT:-${CARGO_TARGET_DIR:-$repo/target}/l2-kit}
 
@@ -71,6 +82,7 @@ if [ -n "${TK_L2_REMOTE_SSH:-}" ]; then
   [ -n "${TK_L2_REMOTE:-}" ] || die "TK_L2_REMOTE_SSH needs TK_L2_REMOTE"
   trap gw_down EXIT
   gw_up
+  [ -z "$bridged" ] || remote_env+=(TK_L2_ONLINK=1)
 fi
 
 if [ -n "$host" ]; then
@@ -89,16 +101,39 @@ tart list 2>/dev/null | awk '{print $2}' | grep -qx "$vm" && die "a VM named $vm
 ssh_o=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
   -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1)
 tart clone "$image" "$vm"
-tart run --no-graphics "$vm" >/dev/null 2>&1 &
+run_o=()
+[ -z "$bridged" ] || run_o=(--net-bridged="$bridged")
+tart run --no-graphics ${run_o[@]+"${run_o[@]}"} "$vm" >/dev/null 2>&1 &
 cleanup() {
   gw_down
   tart stop "$vm" >/dev/null 2>&1 || true
   [ "${TK_L2_KEEP:-}" = 1 ] || tart delete "$vm" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+# Bridged guest address: no Tart DHCP lease. tart's arp resolver needs this Mac's ARP table to hold
+# the guest (traffic first; a sandboxed shell may see an empty table). Else the Gateway host, on the
+# same LAN, sweeps its /24; a neighbour with the guest's MAC (wired) or this Mac's as that host sees
+# it (Wi-Fi bridging rewrites the guest's; this Mac may hide its own) whose en0 has the guest's MAC
+# is the guest.
+# shellcheck disable=SC2029 # values expand here on purpose
+bridged_ip() {
+  local want self c
+  tart ip "$vm" --resolver arp 2>/dev/null && return
+  want=$(sed -n 's/.*"macAddress" *: *"\([^"]*\)".*/\1/p' "${TART_HOME:-$HOME/.tart}/vms/$vm/config.json")
+  self=$(ipconfig getifaddr "$bridged" || true)
+  for c in $(ssh "$TK_L2_REMOTE_SSH" "p=${TK_L2_REMOTE%.*}; for i in \$(seq 254); do ping -c1 -W1 \$p.\$i >/dev/null 2>&1 & done; wait
+    ip neigh show | awk -v w=$want -v s=$self '{ a[NR] = \$1; m[NR] = tolower(\$5) } \$1 == s { o = m[NR] }
+      END { for (i = 1; i <= NR; i++) if (m[i] == w || (o != \"\" && m[i] == o)) print a[i] }'"); do
+    [ "$c" != "$self" ] || continue
+    [ "$(sshpass -p admin ssh "${ssh_o[@]}" -o ConnectTimeout=5 "admin@$c" "ifconfig en0 | awk '/ether/ {print \$2}'" 2>/dev/null)" = "$want" ] \
+      && { echo "$c"; return; }
+  done
+  return 1
+}
 ip=
 for _ in $(seq 60); do
-  ip=$(tart ip "$vm" 2>/dev/null) && [ -n "$ip" ] && sshpass -p admin ssh "${ssh_o[@]}" -o ConnectTimeout=5 "admin@$ip" true 2>/dev/null && break
+  if [ -n "$bridged" ]; then ip=$(bridged_ip) || ip=; else ip=$(tart ip "$vm" 2>/dev/null) || ip=; fi
+  [ -n "$ip" ] && sshpass -p admin ssh "${ssh_o[@]}" -o ConnectTimeout=5 "admin@$ip" true 2>/dev/null && break
   ip=
   sleep 3
 done
@@ -114,7 +149,18 @@ for _ in 1 2 3 4; do
   fi
 done
 [ -n "$pushed" ] || die "could not copy the kit to the VM"
-sshpass -p admin ssh "${ssh_o[@]}" "admin@$ip" 'cd ~/kit && ./run.sh sign'
+# A command on the guest; ssh's own failure (255: login refused, as just after boot) is retried, the
+# command's exit status never.
+guest() {
+  local rc=0 _
+  for _ in 1 2 3 4 5 6; do
+    if sshpass -p admin ssh "${ssh_o[@]}" "admin@$ip" "$@"; then return 0; else rc=$?; fi
+    [ "$rc" = 255 ] || return "$rc"
+    sleep 5
+  done
+  return "$rc"
+}
+guest 'cd ~/kit && ./run.sh sign'
 [ ${#remote_env[@]} = 0 ] || remote_env+=("TK_L2_AS_OVPN=\$HOME/kit/as.ovpn")
 # shellcheck disable=SC2029
-sshpass -p admin ssh "${ssh_o[@]}" "admin@$ip" "cd ~/kit && echo admin | sudo -S env ${remote_env[*]} ./run.sh test $*"
+guest "cd ~/kit && echo admin | sudo -S env ${remote_env[*]} ./run.sh test $*"
