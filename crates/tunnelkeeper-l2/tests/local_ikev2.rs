@@ -14,35 +14,11 @@ use tunnelkeeper_l1::drive::{Answers, Driver};
 use tunnelkeeper_l1::journal;
 use tunnelkeeper_l2::Lab;
 use tunnelkeeper_l2::daemon::STATE;
-use tunnelkeeper_l2::host::{self, NetState};
+use tunnelkeeper_l2::host;
+use tunnelkeeper_l2::ikev2::{creds, pinned, profile};
 use tunnelkeeper_platform::Applied;
 
-const USER: &str = "alice";
-const PASS: &str = "l2-secret-Ev2mK8rT";
-const PSK: &str = "l2-psk-Wd4nB6yQ";
 const UP: Duration = Duration::from_secs(45);
-
-fn profile(gw: &str, remote_id: &str, routes: &[&str], domain: &str) -> String {
-    let routes: Vec<String> = routes.iter().map(|r| format!("\"{r}\"")).collect();
-    format!(
-        "version = 1\nprotocol = \"ipsec\"\ngateway = \"{gw}\"\nroutes = [{}]\n\
-         dns_domains = [\"{domain}\"]\n[ipsec]\nike = \"v2\"\nauth = \"psk+eap\"\n\
-         ike_proposals = [\"aes256-sha256-ecp256\"]\nesp_proposals = [\"aes256-sha256\"]\n\
-         remote_id = \"{remote_id}\"\n",
-        routes.join(", "),
-    )
-}
-
-fn creds() -> Answers {
-    Answers::new(&[("psk", PSK), ("username", USER), ("password", PASS)])
-}
-
-/// The Daemon's Gateway pin: a host route to `gw` through a router.
-fn pinned(s: &NetState, gw: &str) -> bool {
-    s.routes
-        .iter()
-        .any(|(dest, via, _)| dest == gw && !via.starts_with("link#"))
-}
 
 fn tuns() -> Vec<String> {
     journal::live(Path::new(STATE))

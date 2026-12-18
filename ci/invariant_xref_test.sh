@@ -27,6 +27,12 @@ fn multi_level() {}
 #[tokio::test]
 #[ignore = "L2: root"]
 async fn l2_only() {}
+#[tokio::test]
+#[ignore = "L2: root, local"]
+async fn l2_local() {}
+#[test]
+#[ignore = "L2: root, locally"]
+fn l2_odd() {}
 #[test]
 #[ignore = "touches the keychain"]
 fn odd_ignore() {}
@@ -75,6 +81,7 @@ new_tree
 good 'test: `unit_test` (L0).'
 good 'test: `multi_level` (L0 + L1: text, `unrelated_name` in it).'
 good 'test: `l2_only` (L2).'
+good 'test: `l2_local` (L2 local, bridged guest).'
 good 'test: `ci_step` (CI) + `unit_test`.'
 good 'test: GUI checklist "Menu check" (L4) + `unit_test` (L0).'
 good 'test: `missing` (L0; pending T1).'
@@ -90,6 +97,7 @@ bad 'test: `plain_fn`.' 'no test fn or CI step'
 bad 'test: `commented_out`.' 'no test fn or CI step'
 bad 'test: `commented_step`.' 'no test fn or CI step'
 bad 'test: `odd_ignore` (L0).' 'no L0 test'
+bad 'test: `l2_odd` (L2).' 'no L2 test'
 bad 'test: `multi_level` (L0 + L1 + L2).' 'no L2 test'
 bad 'test: `unit_test` (L0) + `missing` (L1).' 'missing: no L1 test'
 bad 'test: `unit_test` (L0) + L1 by hand.' 'level outside parentheses'

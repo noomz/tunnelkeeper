@@ -114,6 +114,8 @@ run_tests() {
   for bin in "$kit"/tests/*; do
     # local_*: need a Gateway host on the LAN (ci/l2/local.sh, T44); hosted runners have none.
     case $(basename "$bin") in
+      # The Gateway host on the guest's own LAN: ci/l2/local.sh --bridged (T72).
+      local_onlink) [ -n "${TK_L2_REMOTE:-}" ] && [ -n "${TK_L2_ONLINK:-}" ] || { log "skip $(basename "$bin"): not bridged (TK_L2_ONLINK)"; continue; } ;;
       local_*) [ -n "${TK_L2_REMOTE:-}" ] || { log "skip $(basename "$bin"): no TK_L2_REMOTE"; continue; } ;;
     esac
     log "run $(basename "$bin")"

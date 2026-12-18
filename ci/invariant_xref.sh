@@ -15,7 +15,8 @@ find_files() { # <dir> <name pattern>
 }
 
 # "test <name> <level>": fns with a test attribute. No #[ignore] = L0; the
-# labels "L1: root" / "L2: root" = L1 / L2; any other ignore = no level.
+# labels "L1: root" / "L2: root" = L1 / L2 ("L2: root, local" = L2 run only by
+# ci/l2/local.sh); any other ignore = no level.
 rust_tests() {
   find_files crates '*.rs' | xargs -0 awk '
     FNR == 1 { test = 0; lvl = "L0" }
@@ -24,7 +25,7 @@ rust_tests() {
       if ($0 ~ /#\[(tokio::)?test[](]/) test = 1
       if ($0 ~ /ignore/) {
         if ($0 ~ /#\[ignore = "L1: root"\]/) lvl = "L1"
-        else if ($0 ~ /#\[ignore = "L2: root"\]/) lvl = "L2"
+        else if ($0 ~ /#\[ignore = "L2: root(, local)?"\]/) lvl = "L2"
         else lvl = "none"
       }
       next

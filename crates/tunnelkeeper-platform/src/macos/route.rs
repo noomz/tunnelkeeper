@@ -99,14 +99,6 @@ enum Hop {
     Router(IpAddr, u16),
 }
 
-impl Hop {
-    fn index(self) -> u16 {
-        match self {
-            Self::Link(i) | Self::Router(_, i) => i,
-        }
-    }
-}
-
 /// None: the interface is gone (its routes went with it).
 fn hop(via: &RouteVia) -> Option<Hop> {
     match via {
@@ -221,18 +213,59 @@ fn send_add(dest: IpNet, hop: Hop) -> io::Result<()> {
 }
 
 fn remove_one(dest: IpNet, hop: Hop) -> Result<()> {
-    let Some(ex) = get(dest)? else {
-        return Ok(());
-    };
-    let ours = ex.index == hop.index()
-        && match hop {
-            Hop::Link(_) => ex.flags & libc::RTF_GATEWAY == 0,
-            Hop::Router(addr, _) => ex.sa(RTAX_GATEWAY) == Some(Sa::Inet(addr)),
-        };
-    if !ours {
-        return Ok(());
+    match hop {
+        Hop::Router(addr, index) => remove_routed(dest, addr, index),
+        Hop::Link(index) => {
+            let Some(ex) = get(dest)? else {
+                return Ok(());
+            };
+            if ex.index != index || ex.flags & libc::RTF_GATEWAY != 0 {
+                return Ok(());
+            }
+            delete(dest).or_else(|e| esrch_ok(e, dest))
+        }
     }
-    delete(dest).or_else(|e| esrch_ok(e, dest))
+}
+
+/// RTM_GET for a Gateway on the uplink subnet returns the kernel's scoped
+/// ARP entry, not the pin beside it (B58): find our route in the table
+/// itself. A delete by destination may hit a scoped clone first, so each
+/// round deletes once and looks again; the pin staying is an error (V52).
+fn remove_routed(dest: IpNet, addr: IpAddr, index: u16) -> Result<()> {
+    for _ in 0..3 {
+        if !own_present(dest, addr, index)? {
+            return Ok(());
+        }
+        delete(dest).or_else(|e| esrch_ok(e, dest))?;
+    }
+    if own_present(dest, addr, index)? {
+        return Err(PlatformError::Os(format!(
+            "route {dest} via {addr} still present after delete"
+        )));
+    }
+    Ok(())
+}
+
+fn own_present(dest: IpNet, addr: IpAddr, index: u16) -> Result<bool> {
+    let family = if dest.addr().is_ipv4() {
+        libc::AF_INET
+    } else {
+        libc::AF_INET6
+    };
+    let routes =
+        dump_gateway_routes(family).map_err(|e| os(&format!("list routes for {dest}"), &e))?;
+    Ok(routes.iter().any(|m| is_own(m, dest, addr, index)))
+}
+
+/// The Daemon's route to `dest` through router `addr` on interface `index`:
+/// static and unscoped. Scoped entries for the same host (an ARP entry, a
+/// clone through the router) are the kernel's.
+fn is_own(m: &Msg, dest: IpNet, addr: IpAddr, index: u16) -> bool {
+    m.flags & libc::RTF_IFSCOPE == 0
+        && m.flags & libc::RTF_STATIC != 0
+        && m.index == index
+        && m.sa(RTAX_GATEWAY) == Some(Sa::Inet(addr))
+        && exact(m, dest)
 }
 
 fn delete(dest: IpNet) -> io::Result<()> {
@@ -362,13 +395,13 @@ fn roundtrip(kind: i32, flags: i32, sas: &[(usize, Vec<u8>)]) -> io::Result<Msg>
     }
 }
 
-/// IPv4 routes with a gateway, from `sysctl NET_RT_FLAGS`.
-fn dump_gateway_routes() -> io::Result<Vec<Msg>> {
+/// Routes of `family` with a gateway, from `sysctl NET_RT_FLAGS`.
+fn dump_gateway_routes(family: i32) -> io::Result<Vec<Msg>> {
     let mut mib = [
         libc::CTL_NET,
         libc::PF_ROUTE,
         0,
-        libc::AF_INET,
+        family,
         libc::NET_RT_FLAGS,
         libc::RTF_GATEWAY,
     ];
@@ -429,7 +462,7 @@ pub(crate) struct Candidate {
 }
 
 pub(crate) fn default_candidates() -> io::Result<Vec<Candidate>> {
-    Ok(dump_gateway_routes()?
+    Ok(dump_gateway_routes(libc::AF_INET)?
         .iter()
         .filter_map(candidate)
         .collect())
@@ -582,6 +615,59 @@ mod tests {
             None,
             "link gateway: no router to pin through"
         );
+    }
+
+    /// B58: beside the pin the kernel keeps a scoped ARP entry (Gateway on
+    /// the uplink subnet) or a scoped clone through the router; only the
+    /// static unscoped route through our router on our interface is ours.
+    #[test]
+    fn own_route_is_the_unscoped_pin() {
+        let gw = net("192.0.2.10/32");
+        let router: IpAddr = "192.0.2.1".parse().unwrap();
+        let msg = |flags, index, via: Vec<u8>| {
+            let mut m = Msg {
+                flags,
+                index,
+                ..Default::default()
+            };
+            m.sas[RTAX_DST] = Some(sockaddr::inet(gw.addr()));
+            m.sas[RTAX_GATEWAY] = Some(via);
+            m
+        };
+        let host = libc::RTF_UP | libc::RTF_HOST;
+        let pin = msg(
+            host | libc::RTF_GATEWAY | libc::RTF_STATIC,
+            6,
+            sockaddr::inet(router),
+        );
+        assert!(is_own(&pin, gw, router, 6));
+        assert!(!is_own(&pin, gw, router, 7), "other interface");
+        assert!(
+            !is_own(&pin, gw, "192.0.2.2".parse().unwrap(), 6),
+            "other router"
+        );
+        assert!(!is_own(&pin, net("192.0.2.11/32"), router, 6), "other host");
+        let arp = msg(
+            host | libc::RTF_LLINFO | libc::RTF_WASCLONED | libc::RTF_IFSCOPE,
+            6,
+            sockaddr::link(6),
+        );
+        assert!(!is_own(&arp, gw, router, 6), "scoped ARP entry");
+        let scoped = msg(
+            host | libc::RTF_GATEWAY | libc::RTF_STATIC | libc::RTF_IFSCOPE,
+            6,
+            sockaddr::inet(router),
+        );
+        assert!(
+            !is_own(&scoped, gw, router, 6),
+            "scoped route via the router"
+        );
+        let clone = msg(
+            host | libc::RTF_GATEWAY | libc::RTF_WASCLONED,
+            6,
+            sockaddr::inet(router),
+        );
+        assert!(!is_own(&clone, gw, router, 6), "clone, not static");
     }
 
     #[test]
