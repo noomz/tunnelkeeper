@@ -91,18 +91,22 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V49: GUI "needs input" notification for another Client's prompt only if that prompt is still open 3 s after it appeared (`NOTE_GRACE`); prompt answered or closed sooner (CLI `connect` answering from saved values) → no notification; opened from the menu → none. Own and Daemon-raised prompts unchanged (window). test: `other_clients_prompt_answered_at_once_is_not_announced` (L0).
 
 - V50: One-time KWI standalone acceptance (T70 only, not recurring L4) requires macOS 27 never provisioned with FortiClient, bundled charon, fresh internal TCP via IPsec + expected DNS, Keychain reconnect, post-reboot connect and disconnect cleanup. `up` alone or quitting the GUI ≠ proof. test: "KWI standalone acceptance" (L4, docs/l4-kwi.md).
+- V51: Engine log lines never carry the username a Tunnel logs in with (charon, openvpn, openconnect redactors hold it per session, beside the secrets). test: `redactor_hides_username` (L0, pending T71).
+- V52: Gateway host pin removed when its last Tunnel stops, also with the Gateway on the uplink subnet (kernel keeps a scoped ARP host route for it beside the pin); remove never reports ok while the pin stays. test: `gateway_pin_onlink_reverted` (L2 local, bridged macOS guest + LAN Gateway, pending T72).
 
 ## §T — tasks
 
 Status: `.` todo · `~` in progress · `x` done. Spikes first; each spike records its fallback outcome in §C via the spec skill.
 
-Order (KWI standalone): T69 T70.
+Order (KWI standalone): T69 T71 T72 T70.
 
 Done rows (69: T1–T69) → [spec/T.done.md](spec/T.done.md). Read only for a specific completed task.
 
 | id | status | task | cites |
 |---|---|---|---|
 | T70 | . | After T69, operator-authorized one-time V50 run per `docs/l4-kwi.md`. Append dated sanitized results to `docs/evidence/kwi-standalone.md`. Coexistence diagnostic only, never gates. `x` requires clean cases pass + `bash ci/invariant_xref.sh`; missing clean evidence or failure → stop. | V2,V3,V5,V6,V12,V19,V20,V22,V23,V33,V35,V42,V50,I.cli,I.profile,I.engine,I.os,I.keychain,I.pkg |
+| T71 | . | charon redactor: add XAuth/EAP username to the session secret set (charon.rs Step::Creds); L0 `redactor_hides_username` for charon, check openvpn + openconnect snapshots hold it too. | V6,V51,I.engine |
+| T72 | . | macOS route remove_one: find + delete the Daemon's own unscoped pin when a scoped clone for that host exists (scope-aware RTM_GET/RTM_DELETE); "not ours" only when no matching pin; L2 local test in bridged Tart guest with the LAN Gateway host (`ci/l2/local.sh` bridged option). | V1,V23,V52,I.os |
 
 ## §B — bugs
 
@@ -167,3 +171,6 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B55 | 2026-12-14 | install failing after GUI quit (root swap refused) → Sparkle never relaunches → Daemon unregistered, Tunnels down until user opens app | V48,T66,§C.gui |
 | B56 | 2026-12-14 | GUI announced another Client's prompt at once → "needs input… Answer it from the menu" for prompts the CLI answered from saved values in ms | V49,§C.gui |
 | B57 | 2026-12-14 | GUI agent slept `RETRY` after a Daemon error without serving commands → Settings / menu waited 2–10 s while Daemon down (flaky L0) | §C.gui |
+| B58 | 2026-12-18 | Gateway pin leaks on disconnect with Gateway on client LAN: RTM_GET returns scoped ARP clone → ownership check fails → Ok, no delete, journal entry dropped | V1,V23,V52,T72 |
+| B59 | 2026-12-18 | charon redactor never held the XAuth/EAP username → charon lines log it in clear (`launchd.log`) | V6,V51,T71 |
+| B60 | 2026-12-18 | `docs/l4-kwi.md` named `/var/run/tunnelkeeper/engines/charon` and `daemon.log`; real: `charon.<daemon pid>.<n>`, `launchd.log` | T70 |

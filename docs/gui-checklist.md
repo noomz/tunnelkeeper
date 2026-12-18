@@ -57,7 +57,7 @@ Checks the built-in SAML window: a fresh data store for every login, no JavaScri
 - [ ] A link that opens a popup does not open a new window.
 - [ ] Right-click the page: there is no "Inspect Element".
 - [ ] Close the window before you finish signing in. Nothing is sent to the Daemon, and the Tunnel does not come up.
-- [ ] In `/Library/Logs/tunnelkeeper/daemon.log`, the cookie and the user name appear only as a length, never as their value.
+- [ ] In `/Library/Logs/tunnelkeeper/launchd.log`, the cookie and the user name appear only as a length, never as their value.
 
 ### Local windows load together
 

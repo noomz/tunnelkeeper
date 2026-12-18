@@ -38,8 +38,8 @@ For a release, follow the standard L4 checklist through Logs, then go to [After 
 
 ### Bundled charon
 
-- [ ] `pgrep -lf charon` lists exactly one process, `/var/run/tunnelkeeper/engines/charon` (the Daemon's copy of the bundled Helper).
-- [ ] The copy and the bundled Helper are the same file: `sudo shasum -a 256 /var/run/tunnelkeeper/engines/charon /Applications/Tunnelkeeper.app/Contents/Helpers/charon` prints one hash twice.
+- [ ] `pgrep -lf charon` lists exactly one process, `/var/run/tunnelkeeper/engines/charon.<n>.<n>` (the Daemon's copy of the bundled Helper; the numbers change with each Daemon and each start).
+- [ ] The copy and the bundled Helper are the same file: `sudo shasum -a 256 "$(pgrep -lf /var/run/tunnelkeeper/engines/charon | awk '{print $2}')" /Applications/Tunnelkeeper.app/Contents/Helpers/charon` prints one hash twice.
 - [ ] `codesign -dv /Applications/Tunnelkeeper.app/Contents/Helpers/charon` shows identifier `space.noomz.tunnelkeeper.engine.charon` and the same team as the app.
 
 ### Traffic
@@ -62,7 +62,7 @@ For a release, follow the standard L4 checklist through Logs, then go to [After 
 
 ### Logs
 
-- [ ] `/Library/Logs/tunnelkeeper/daemon.log` has no PSK, password or user name in clear text: search it for each value you typed.
+- [ ] `/Library/Logs/tunnelkeeper/launchd.log` has no PSK, password or user name in clear text: search it for each value you typed.
 
 ## KWI standalone acceptance
 
