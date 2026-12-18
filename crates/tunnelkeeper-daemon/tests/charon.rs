@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tunnelkeeper_api::wire::{AnswerValues, Engine, PromptKind, TunnelId};
 use tunnelkeeper_daemon::charon::{self, Charon, Config};
 use tunnelkeeper_daemon::engine::{EngineEvent, FailureClass, Pushed, Report};
-use tunnelkeeper_daemon::launcher::{Running, Spawn, Spawner, Verified};
+use tunnelkeeper_daemon::launcher::{Redact, Running, Spawn, Spawner, Verified};
 use tunnelkeeper_daemon::tunnel::ConnectSpec;
 use tunnelkeeper_daemon::vici::{Message, Packet, read_packet};
 
@@ -32,6 +32,8 @@ struct Seen {
     requests: Vec<(String, Message)>,
     pids: Vec<u32>,
     envs: Vec<Vec<(OsString, OsString)>>,
+    /// The redactor of each charon spawned, in order.
+    redacts: Vec<Redact>,
     push: Option<mpsc::UnboundedSender<Packet>>,
     /// Per `initiate`, in order: events sent before the answer, and success
     /// (None: no answer, as charon waiting for an exchange that never comes).
@@ -53,6 +55,7 @@ impl Spawner for FakeCharon {
             let mut seen = self.seen.lock().unwrap();
             seen.push = Some(tx);
             seen.envs.push(spawn.env.clone());
+            seen.redacts.push(spawn.redact.clone());
         }
         tokio::spawn(serve(listener, self.seen.clone(), rx));
         spawn.args = vec!["600".into()];
@@ -717,5 +720,26 @@ async fn reconnect_reuses_secrets() {
                 frame.event
             );
         }
+    }
+}
+
+/// V51 (B59): charon's own lines name the XAuth/EAP user; the redactor of
+/// the charon it runs on hides it, beside the PSK and password.
+#[tokio::test]
+async fn redactor_hides_username() {
+    let mut t = T::new();
+    let id = TunnelId::new(1, 1);
+    t.connect(&id, &ipsec_spec("a", None)).await;
+    let redact = t.seen.lock().unwrap().redacts[0].clone();
+    for line in [
+        "loaded EAP shared key with id 'x-user' for: 'alice'",
+        "XAuth authentication of 'alice' (myself) successful",
+        &format!("psk {PSK} password {PASSWORD}"),
+    ] {
+        let out = redact(line);
+        for secret in ["alice", PSK, PASSWORD] {
+            assert!(!out.contains(secret), "{secret} in {out}");
+        }
+        assert!(out.contains("<redacted>"), "{out}");
     }
 }
