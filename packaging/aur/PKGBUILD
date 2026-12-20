@@ -15,7 +15,7 @@
 
 pkgbase=tunnelkeeper-bin
 pkgname=(tunnelkeeper-bin tunnelkeeper-gui-bin)
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc='VPN client: privileged Daemon, CLI and bundled Engines (OpenVPN, OpenConnect, strongSwan)'
 arch=(x86_64 aarch64)
@@ -32,8 +32,8 @@ source=(tunnelkeeper.sysusers)
 source_x86_64=("tunnelkeeper-${pkgver}-linux-amd64.tar.gz::https://github.com/noomz/tunnelkeeper/releases/download/v${pkgver}/tunnelkeeper-${pkgver}-linux-amd64.tar.gz")
 source_aarch64=("tunnelkeeper-${pkgver}-linux-arm64.tar.gz::https://github.com/noomz/tunnelkeeper/releases/download/v${pkgver}/tunnelkeeper-${pkgver}-linux-arm64.tar.gz")
 sha256sums=('9f8c07314622d929052c84e433c12b5804433ec70cb95041a8a22fa1184d5d2b')
-sha256sums_x86_64=('1f5c445329308f9b510c921a6450b613beb4ea94e4743a6929c463f5c00f65f6')
-sha256sums_aarch64=('0b10a836846a459737493c3b55f92a86a8f6108b35ca79c98ab7010c6e3be137')
+sha256sums_x86_64=('f0168ee4621192abf87265b517e218ce1f640f3c2e42743c031a9e66b25c1c0f')
+sha256sums_aarch64=('3d37fa1dcd862968b0794e85bf97ab2f475e768ef777cf6d8c39d13a09aa8bff')
 
 _root() {
   case $CARCH in
