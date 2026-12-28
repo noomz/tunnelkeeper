@@ -76,6 +76,11 @@ impl Lab<()> {
             .expect("TK_L2_REMOTE unset: run through ci/l2/local.sh with a Gateway host");
         (Self::build(false, || ()), gw)
     }
+
+    /// The Daemon only, for a Gateway nobody needs to answer as.
+    pub fn daemon_only() -> Self {
+        Self::build(false, || ())
+    }
 }
 
 impl<F> Lab<F> {
