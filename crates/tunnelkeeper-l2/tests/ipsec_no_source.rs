@@ -1,6 +1,6 @@
 //! L2: charon (bundled) started while the host has no source address towards
-//! the Gateway, as on wake before the network is back. No IKE responder: the
-//! first IKE packet leaving once the route is back is the result.
+//! the Gateway, as on wake before the network is back. No IKE responder: a new
+//! attempt that gets as far as sending, once the route is back, is the result.
 //! Root; run via ci/l2/run.sh.
 #![cfg(target_os = "macos")]
 #![forbid(unsafe_code)]
@@ -8,32 +8,44 @@
 use std::time::Duration;
 
 use tunnelkeeper_api::wire::{FailReason, TunnelState};
-use tunnelkeeper_l1::cmd::{quiet, run};
+use tunnelkeeper_l1::cmd::{output, quiet, run};
 use tunnelkeeper_l1::drive::{Answers, Driver};
 use tunnelkeeper_l2::Lab;
 
 /// TEST-NET-2: only the default route covers it, nothing answers.
 const GATEWAY: &str = "198.51.100.7";
 
-/// The host without its default route; back on drop.
+/// The host without its default route. `restore` checks that it is back; drop
+/// covers a panic, ci/l2/run.sh a killed test process.
 struct NoDefaultRoute {
     router: String,
 }
 
+fn default_router() -> Option<String> {
+    let out = output("route", &["-n", "get", "default"]);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("gateway: ").map(str::to_owned))
+}
+
 impl NoDefaultRoute {
     fn new() -> Self {
-        let router = run("route", &["-n", "get", "default"])
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("gateway: ").map(str::to_owned))
-            .expect("default route through a router");
+        let router = default_router().expect("default route through a router");
         run("route", &["-n", "delete", "default"]);
         Self { router }
+    }
+
+    fn restore(self) {
+        run("route", &["-n", "add", "default", &self.router]);
+        assert_eq!(default_router().as_ref(), Some(&self.router));
     }
 }
 
 impl Drop for NoDefaultRoute {
     fn drop(&mut self) {
-        quiet("route", &["-n", "add", "default", &self.router]);
+        if default_router().is_none() {
+            quiet("route", &["-n", "add", "default", &self.router]);
+        }
     }
 }
 
@@ -68,13 +80,15 @@ async fn ipsec_without_source_address_retries() {
     assert_ne!(t.reason, Some(FailReason::EngineCrashed), "{t:?}");
     assert_eq!(t.state, TunnelState::Reconnecting, "{t:?}");
 
-    drop(offline);
+    let before = lab.daemon.log();
+    assert!(before.contains("no source address to reach"), "{before}");
+    assert!(!before.contains("sending packet: from"), "{before}");
+
+    offline.restore();
     let sent = format!("to {GATEWAY}[500]");
     for _ in 0..30 {
         d.settle(Duration::from_secs(1)).await;
-        if lab
-            .daemon
-            .log()
+        if lab.daemon.log()[before.len()..]
             .lines()
             .any(|l| l.contains("sending packet: from") && l.contains(&sent))
         {
@@ -82,7 +96,7 @@ async fn ipsec_without_source_address_retries() {
         }
     }
     panic!(
-        "no IKE packet after the network came back: {:?}",
+        "no new IKE attempt after the network came back: {:?}",
         d.tunnel(&id)
     );
 }

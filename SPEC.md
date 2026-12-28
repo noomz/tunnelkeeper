@@ -93,7 +93,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V50: One-time REFGW standalone acceptance (T70 only, not recurring L4) requires macOS 27 never provisioned with FortiClient, bundled charon, fresh internal TCP via IPsec + expected DNS, Keychain reconnect, post-reboot connect and disconnect cleanup. `up` alone or quitting the GUI ≠ proof. test: "REFGW standalone acceptance" (L4, docs/l4-refgw.md).
 - V51: Engine log lines never carry the username a Tunnel logs in with (charon, openvpn, openconnect redactors hold it per session, beside the secrets). test: `redactor_hides_username` (L0).
 - V52: Gateway host pin removed when its last Tunnel stops, also with the Gateway on the uplink subnet (kernel keeps a scoped ARP host route for it beside the pin); remove never reports ok while the pin stays. test: `gateway_pin_onlink_reverted` (L2 local, bridged macOS guest + LAN Gateway: `ci/l2/local.sh --bridged`).
-- V53: IPsec start with no source address towards the Gateway (wake before the network is back, no route) = transport failure: charon survives, Tunnel → `reconnecting`, retried; never `engine_crashed`. test: `ipsec_without_source_address_retries` (L2).
+- V53: IKEv1 Aggressive start without `local_id` and with no source address towards the Gateway (wake before the network is back, no route) = transport failure: charon survives, Tunnel → `reconnecting`, retried; never `engine_crashed`. test: `ipsec_without_source_address_retries` (L2).
 
 ## §T — tasks
 

@@ -98,7 +98,9 @@ run_tests() {
     [ ! -e "$p" ] || die "$p exists (real install or leftover): refusing"
   done
   export TK_L2_STAGE=$kit TK_L2_ENGINES=$kit/engines
-  local made_group=0 fail=0 bin
+  local made_group=0 fail=0 bin router
+  # ipsec_no_source deletes the default route; a killed test process cannot put it back.
+  router=$(route -n get default 2>/dev/null | awk '$1 == "gateway:" { print $2 }')
   if ! dscl . -read /Groups/tunnelkeeper >/dev/null 2>&1; then
     dseditgroup -o create -q tunnelkeeper
     made_group=1
@@ -109,6 +111,7 @@ run_tests() {
     pkill -9 -f '$kit/fakes/' || true
     rm -rf /var/run/tunnelkeeper /var/run/tunnelkeeper-user '/Library/Application Support/tunnelkeeper' /Library/Logs/tunnelkeeper /Library/tk-l2
     ifconfig lo0 -alias 10.231.0.1 2>/dev/null || true
+    [ -z '$router' ] || route -n get default >/dev/null 2>&1 || route -n add default '$router'
     [ $made_group = 0 ] || dseditgroup -o delete -q tunnelkeeper" EXIT
   mkdir -p /Library/tk-l2
   for bin in "$kit"/tests/*; do
