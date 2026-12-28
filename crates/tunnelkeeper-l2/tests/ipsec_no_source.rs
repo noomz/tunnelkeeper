@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use tunnelkeeper_api::wire::{FailReason, TunnelState};
-use tunnelkeeper_l1::cmd::{output, quiet, run};
+use tunnelkeeper_l1::cmd::{eventually, output, quiet, run};
 use tunnelkeeper_l1::drive::{Answers, Driver};
 use tunnelkeeper_l2::Lab;
 
@@ -80,8 +80,11 @@ async fn ipsec_without_source_address_retries() {
     assert_ne!(t.reason, Some(FailReason::EngineCrashed), "{t:?}");
     assert_eq!(t.state, TunnelState::Reconnecting, "{t:?}");
 
+    // Engine output reaches the log on its own task, maybe after the state.
+    eventually("charon's no-source line", Duration::from_secs(5), || {
+        lab.daemon.log().contains("no source address to reach")
+    });
     let before = lab.daemon.log();
-    assert!(before.contains("no source address to reach"), "{before}");
     assert!(!before.contains("sending packet: from"), "{before}");
 
     offline.restore();

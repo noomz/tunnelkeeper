@@ -87,6 +87,16 @@ sign() {
     "$kit/Helpers/charon=$i.engine.charon"
 }
 
+# `route get` exits 0 without a route too: its gateway line is the answer.
+default_router() { route -n get default 2>/dev/null | awk '$1 == "gateway:" { print $2 }'; }
+
+restore_default_route() { # <router>
+  [ -n "$1" ] && [ -z "$(default_router)" ] || return 0
+  log "default route gone: restoring it"
+  route -n add default "$1" >&2
+  [ -n "$(default_router)" ] || log "default route NOT restored (router $1)"
+}
+
 run_tests() {
   [ -n "${kit:-}" ] || die "run test from the kit"
   [ "$(id -u)" -eq 0 ] || die "test needs root"
@@ -100,7 +110,7 @@ run_tests() {
   export TK_L2_STAGE=$kit TK_L2_ENGINES=$kit/engines
   local made_group=0 fail=0 bin router
   # ipsec_no_source deletes the default route; a killed test process cannot put it back.
-  router=$(route -n get default 2>/dev/null | awk '$1 == "gateway:" { print $2 }')
+  router=$(default_router)
   if ! dscl . -read /Groups/tunnelkeeper >/dev/null 2>&1; then
     dseditgroup -o create -q tunnelkeeper
     made_group=1
@@ -111,7 +121,7 @@ run_tests() {
     pkill -9 -f '$kit/fakes/' || true
     rm -rf /var/run/tunnelkeeper /var/run/tunnelkeeper-user '/Library/Application Support/tunnelkeeper' /Library/Logs/tunnelkeeper /Library/tk-l2
     ifconfig lo0 -alias 10.231.0.1 2>/dev/null || true
-    [ -z '$router' ] || route -n get default >/dev/null 2>&1 || route -n add default '$router'
+    restore_default_route '$router'
     [ $made_group = 0 ] || dseditgroup -o delete -q tunnelkeeper" EXIT
   mkdir -p /Library/tk-l2
   for bin in "$kit"/tests/*; do
