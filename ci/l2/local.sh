@@ -3,7 +3,7 @@
 #
 #   ci/l2/local.sh [test filter]          in a throwaway Tart VM (default)
 #   ci/l2/local.sh --host [test filter]   on this Mac: changes its routes and DNS, cuts its network
-#                                         during the Full-tunnel tests; asks first
+#                                         during the Full-tunnel and no-route tests; asks first
 #   ci/l2/local.sh --bridged <iface> [test filter]
 #                                         VM bridged to this Mac's <iface> (BSD name, e.g. en0):
 #                                         on the Gateway host's LAN, so local_onlink runs (V52, T72)
@@ -86,7 +86,7 @@ if [ -n "${TK_L2_REMOTE_SSH:-}" ]; then
 fi
 
 if [ -n "$host" ]; then
-  printf 'This changes the routes and DNS of %s and cuts its network during Full-tunnel tests. Type yes: ' "$(hostname)" >&2
+  printf 'This changes the routes and DNS of %s and cuts its network during Full-tunnel and no-route tests. Type yes: ' "$(hostname)" >&2
   read -r answer
   [ "$answer" = yes ] || die "not confirmed"
   "$kit/run.sh" sign
