@@ -1,0 +1,28 @@
+From: tunnelkeeper
+Subject: ikev1: fail Aggressive Mode without a source address instead of crashing
+
+Without a configured local identity, IKEv1 identifies itself by its source
+address. If the kernel has none towards the peer (woken up before the network
+is back, no route), phase1_t.get_id() returns NULL and build_i() dereferences
+it: charon dies with every IKE_SA on it. Raise ALERT_PEER_ADDR_FAILED, as
+ike_sa_t.initiate() does for a peer it cannot resolve, and fail the attempt.
+tunnelkeeper's Daemon retries on that alert (SPEC V4). Main Mode asks for the
+identity only after a response, when the source address is known.
+
+diff -ruN a/src/libcharon/sa/ikev1/tasks/aggressive_mode.c b/src/libcharon/sa/ikev1/tasks/aggressive_mode.c
+--- a/src/libcharon/sa/ikev1/tasks/aggressive_mode.c	2026-12-28 11:54:47.894998868 +0700
++++ b/src/libcharon/sa/ikev1/tasks/aggressive_mode.c	2026-12-28 11:54:48.337416864 +0700
+@@ -265,6 +265,13 @@
+ 				return FAILED;
+ 			}
+ 			id = this->ph1->get_id(this->ph1, this->peer_cfg, TRUE);
++			if (!id)
++			{
++				DBG1(DBG_IKE, "no local identity configured and no source "
++					 "address to reach %H", this->ike_sa->get_other_host(this->ike_sa));
++				charon->bus->alert(charon->bus, ALERT_PEER_ADDR_FAILED);
++				return FAILED;
++			}
+ 			this->ike_sa->set_my_id(this->ike_sa, id->clone(id));
+ 			id_payload = id_payload_create_from_identification(PLV1_ID, id);
+ 			this->id_data = id_payload->get_encoded(id_payload);
