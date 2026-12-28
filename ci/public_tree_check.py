@@ -9,7 +9,8 @@ repository serves old commits too. Fails on:
   - a tailnet host name
   - any pattern of a private deny list (--deny)
 
-Prints where, never what: a CI log is public. Binary files are counted, not read.
+Prints where, never what: a CI log is public. Binary files are counted, not read. It does not decode
+base64 or hex, does not join split strings, and cannot judge what a text gives away: read that yourself.
 
 Usage: ci/public_tree_check.py [--deny <file>] [repo]
   --deny  one case-insensitive regex per line, '#' comments. For names and addresses that must not
@@ -21,12 +22,15 @@ import re
 import subprocess
 import sys
 
-PRIVATE_DIRS = {".scratch", ".planning", ".archify", ".omc", ".claude"}
+PRIVATE_DIRS = {".scratch", ".planning", ".archify", ".omc", ".claude", ".codex"}
 PLACEHOLDER_USERS = {"a", "x", "user", "you", "runner"}
-HOME = re.compile(r"(?<![\w.])/(?:Users|home)/([A-Za-z0-9][\w.-]*)|-Users-([A-Za-z0-9]+)-")
-TAILNET = re.compile(r"[\w-]+\.ts\.net\b", re.I)
-IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
-IPV6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f]{4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+SEP = r"(?:\\{0,2}/|\\{1,2}|%2F)"  # also Windows, JSON-escaped and URL-encoded
+HOME = re.compile(rf"(?<![\w.]){SEP}(?:Users|home){SEP}(\w[\w.-]*)|-Users-([\w.]+)-", re.I)
+TAILNET = re.compile(r"[\w-]+\\*\.ts\\*\.net\b", re.I)
+# after a dot only behind a word ("gw.192…"): SVG paths hold "c.5.5.4.4"
+IPV4 = re.compile(r"(?<!\d)(?<![^A-Za-z]\.)(?<![^A-Za-z][A-Za-z]\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
+IPV6 = re.compile(r"(?<![0-9A-Fa-f])(?<![0-9A-Fa-f]{4}:)[0-9A-Fa-f]{4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+PRINTABLE = bytes(range(32, 127)) + b"\t\r\n"
 OPEN_NETS = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
     "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "224.0.0.0/3",
@@ -116,6 +120,18 @@ def contents(repo, ids):
         yield oid, kind.decode(), body
 
 
+def as_text(body):
+    """The text of a blob, or None for a binary file. UTF-16 and stray NUL bytes still count as text."""
+    if body.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return body.decode("utf-16", errors="replace")
+    if b"\0" not in body:
+        return body.decode(errors="replace")
+    plain = body.replace(b"\0", b"")
+    if len(plain.translate(None, PRINTABLE)) * 20 > len(plain):
+        return None
+    return plain.decode(errors="replace")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--deny")
@@ -126,26 +142,36 @@ def main():
     rules = RULES + (deny_rules(a.deny) if a.deny else [])
     bad = set()
 
+    def broken(text):
+        return [what for what, rx, hit in rules if any(hit(m) for m in rx.finditer(text))]
+
+    def shown(path):
+        return "a path (not shown)" if broken(path) else path
+
     names = paths(a.repo)
     for name in names:
-        if PRIVATE_DIRS & set(name.split("/")):
-            bad.add(f"{name}: private folder")
-        for what, rx, hit in rules:
-            if any(hit(m) for m in rx.finditer(name)):
-                bad.add(f"a path (not shown): {what}")
+        parts = name.split("/")
+        for i, part in enumerate(parts[:-1]):
+            if part.lower() in PRIVATE_DIRS:
+                bad.add(f"{shown('/'.join(parts[:i + 1]))}: private folder")
+        for what in broken(name):
+            bad.add(f"a path (not shown): {what}")
+    for ref in git(a.repo, "for-each-ref", "--format=%(refname)").decode(errors="replace").splitlines():
+        for what in broken(ref):
+            bad.add(f"a ref name (not shown): {what}")
 
     found = objects(a.repo)
     read = binary = 0
     for oid, kind, body in contents(a.repo, list(found)):
         if kind == "tree":
             continue
-        if b"\0" in body:
+        text = as_text(body)
+        if text is None:
             binary += 1
             continue
         read += 1
-        text = body.decode(errors="replace")
         short = oid.decode()[:10]
-        where = found[oid] if kind == "blob" else f"{kind} message"
+        where = shown(found[oid]) if kind == "blob" else f"{kind} message"
         for what, rx, hit in rules:
             for m in rx.finditer(text):
                 if hit(m):

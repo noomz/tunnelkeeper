@@ -14,6 +14,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 # Assembled here so that this file passes the check itself.
 home=/Users/; home+=jdoe
 dashed=/tmp/-Users-; dashed+=jdoe-Projects-app/in.txt
+who=jdoe dotted=j.doe under=_jdoe re_tail='box\.tail0000\.ts'; re_tail+='\.net'
 v4=100.; v4+=64.7.9
 v6=2a01:; v6+=4f8::17
 tail=box.tail0000; tail+=.ts.net
@@ -41,15 +42,34 @@ expect() { # <ok|fail> <name> <report must hold> <report must not hold> [args...
 
 fresh; expect ok "placeholders and documentation addresses" "public_tree_check: ok" ""
 for d in .scratch .planning .archify; do
-  fresh; commit "$d/n.md" x n; expect fail "tracked $d" "$d/n.md: private folder" ""
+  fresh; commit "$d/n.md" x n; expect fail "tracked $d" "$d: private folder" n.md
 done
-fresh; commit sub/.scratch/n.md x n; expect fail "nested scratch folder" "private folder" ""
+fresh; commit sub/.Codex/n.md x n; expect fail "nested agent folder, other case" "private folder" n.md
 fresh; commit a.md "see $home/notes" n; expect fail "home directory" "a.md:1" jdoe
 fresh; commit a.md "# via $dashed" n; expect fail "home directory written with dashes" "a.md:1" jdoe
+fresh; commit a.md "# via /tmp/-Users-$dotted-Projects-app/in.txt" n; expect fail "dashed home directory, dot in the name" "a.md:1" j.doe
+fresh; commit a.md "C:\\Users\\$who\\notes" n; expect fail "Windows home directory" "a.md:1" jdoe
+fresh; commit a.json "{\"p\":\"\\/Users\\/$who\\/notes\"}" n; expect fail "JSON-escaped home directory" "a.json:1" jdoe
+fresh; commit a.md "file:%2FUsers%2F$who%2Fnotes" n; expect fail "URL-encoded home directory" "a.md:1" jdoe
+fresh; commit a.md "file:%2fUsers%2f$who%2fnotes" n; expect fail "URL-encoded in lower case" "a.md:1" jdoe
+fresh; commit a.md "c:/users/$who/notes" n; expect fail "Windows home directory, lower case" "a.md:1" jdoe
+fresh; commit a.md "/home/$under/notes" n; expect fail "user name with an underscore" "a.md:1" jdoe
 fresh; commit a.md "gw $v4" n; expect fail "public IPv4" "public IPv4 address" "$v4"
 fresh; commit a.md "gw $v4." n; expect fail "public IPv4 at the end of a sentence" "public IPv4 address" "$v4"
+fresh; commit a.md "gw.$v4" n; expect fail "public IPv4 after a dot" "public IPv4 address" "$v4"
+fresh; commit a.md "peer:$v6" n; expect fail "public IPv6 after a colon" "public IPv6 address" "$v6"
+fresh; commit a.md "edge:$v6" n; expect fail "public IPv6 after a word that ends in a hex letter" "public IPv6 address" "$v6"
+fresh; commit a.svg '<path d="M2 3c.5.5.4.4-1.5.6.7.8"/>' n; expect ok "SVG path numbers are no address" "public_tree_check: ok" ""
+fresh; commit a.md "version 2.$v4" n; expect ok "longer dotted number is no address" "public_tree_check: ok" ""
 fresh; commit a.md "gw $v6" n; expect fail "public IPv6" "public IPv6 address" "$v6"
 fresh; commit a.md "ssh $tail" n; expect fail "tailnet host" "tailnet host name" "$tail"
+fresh; commit a.md "ssh $re_tail" n; expect fail "tailnet host in a regex" "tailnet host name" tail0000
+fresh; commit a.md x n; printf 'gw %s\n' "$v4" | iconv -t UTF-16 >"$t/r/w.txt"; git -C "$t/r" add w.txt; git -C "$t/r" commit -qm n
+expect fail "UTF-16 text" "w.txt:1" "$v4"
+fresh; printf 'ที่อยู่ของเกตเวย์ %s\n' "$v4" | iconv -f UTF-8 -t UTF-16 >"$t/r/th.txt"; git -C "$t/r" add th.txt; git -C "$t/r" commit -qm n
+expect fail "UTF-16 text that is not English" "th.txt:1" "$v4"
+fresh; printf 'gw %s\n\0' "$v4" >"$t/r/z.txt"; git -C "$t/r" add z.txt; git -C "$t/r" commit -qm n
+expect fail "text with a NUL byte" "z.txt:1" "$v4"
 fresh; commit a.md "ok" "built in $home/src"; expect fail "commit message" "commit message" jdoe
 fresh; git -C "$t/r" tag -a -m "from $v4" v1; expect fail "tag message" "tag message" "$v4"
 
@@ -69,6 +89,10 @@ fresh; commit a.md "The ACME gateway" n
 expect ok "name without a deny list" "public_tree_check: ok" ""
 expect fail "name on the deny list" "deny list line 3" ACME --deny "$t/deny"
 fresh; commit acme/a.md x n; expect fail "denied name in a path" "a path (not shown)" acme --deny "$t/deny"
+fresh; commit acme.md "gw $v4" n; expect fail "denied file name not printed with another finding" "public IPv4 address" acme --deny "$t/deny"
+fresh; commit .scratch/acme.md x n; expect fail "denied file name in a private folder not printed" "private folder" acme --deny "$t/deny"
+fresh; git -C "$t/r" branch fix/acme; expect fail "denied name in a branch name" "a ref name (not shown)" acme --deny "$t/deny"
+fresh; git -C "$t/r" tag acme-1; expect fail "denied name in a tag name" "a ref name (not shown)" acme --deny "$t/deny"
 fresh; printf '# nothing\n' >"$t/deny"; expect fail "empty deny list" "has no pattern" "" --deny "$t/deny"
 
 fresh; commit a.md x n; git clone -q --depth 1 "file://$t/r" "$t/s"; rm -rf "$t/r"; mv "$t/s" "$t/r"
