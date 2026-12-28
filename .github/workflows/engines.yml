@@ -3,6 +3,8 @@ name: engines
 # Builds the bundled Engines + static deps from engines/engines.lock (SPEC §C.engine, §C.pkg).
 # Bundle engines-<hash> = hash of engines/** + this file (engines/hash.sh). PRs build + check;
 # push to main publishes the bundle as pre-release tag engines-<hash> once. Releases reuse it.
+# Releases are immutable: GitHub never lets a published tag name be used again, also not in a new
+# repository of the same name. A bundle that must be published again needs a new hash.
 
 on:
   pull_request:

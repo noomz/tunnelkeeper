@@ -2,7 +2,7 @@
 
 Tunnelkeeper is an open-source VPN agent for macOS and Linux. One privileged Daemon owns every Tunnel. A command-line tool and a tray/menubar app are equal Clients of that Daemon. You install only tunnelkeeper: the programs that speak each VPN protocol (the Engines) ship inside it.
 
-**Status: early.** Version 0.1.0 is the first release. Homebrew and apt have it; the AUR packages are not published yet.
+**Status: early.** The apt repository has version 0.1.3. Homebrew install works again from version 0.1.4; the AUR packages are not published yet.
 
 ## Protocols
 
@@ -29,6 +29,8 @@ A label goes away after the first report of a working Tunnel against a real Gate
 ## Install
 
 ### macOS
+
+These commands work from version 0.1.4, the next release.
 
 ```sh
 brew tap noomz/tunnelkeeper https://github.com/noomz/tunnelkeeper
