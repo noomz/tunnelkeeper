@@ -17,6 +17,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # public_tree_check reads every commit
+      - name: public_tree_check
+        run: ci/public_tree_check.py
+      - name: public_tree_check_test
+        run: ci/public_tree_check_test.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

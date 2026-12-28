@@ -184,6 +184,13 @@ log "build (B1: plain cargo build, then tauri bundle only)"
 # tauri build exports MACOSX_DEPLOYMENT_TARGET; with Xcode 27.2 ld any value >= 15.0 breaks proc-macro
 # dylibs (B1). Plain cargo build leaves it unset; LSMinimumSystemVersion (26.0) gates launch.
 unset MACOSX_DEPLOYMENT_TARGET
+# Panic messages and debug strings carry source paths: no home directory of the build machine in them
+# (V54). rustc takes the last prefix that matches; cargo reads this variable before RUSTFLAGS.
+rustflags=${CARGO_ENCODED_RUSTFLAGS:-$(printf '%s' "${RUSTFLAGS:-}" | tr -s ' ' '\037')}
+for m in "$HOME=/build" "$(rustc --print sysroot)=/rust" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$repo=/src"; do
+  rustflags=${rustflags:+$rustflags$'\037'}--remap-path-prefix=$m
+done
+export CARGO_ENCODED_RUSTFLAGS=$rustflags
 cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p tunnelkeeper
 cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p tunnelkeeper-gui --features tauri/custom-protocol
 (cd "$repo/crates/tunnelkeeper-gui" && cargo tauri bundle --bundles app --no-sign)
@@ -237,6 +244,9 @@ for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/* "$fw" "$fwb/Autoupdat
   [[ $flags == *"flags="*"(runtime)"* ]] || die "${f#"$app"/}: no hardened runtime"
 done
 minos_check "$app"
+for f in "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"; do
+  ! LC_ALL=C grep -qaF "$HOME/" "$f" || die "${f#"$app"/} holds the home directory of this machine (V54)"
+done
 "$repo/ci/binary_link_check.sh" "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"
 "$repo/ci/identifier_freeze_check.sh" "$app"
 # Updater settings come from the tracked plist (dmg-check.sh compares feed + key again at release);

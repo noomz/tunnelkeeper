@@ -26,6 +26,14 @@ Before you open a pull request, run what the `lint` job in `.github/workflows/pr
 
 Commits need a `Signed-off-by` line that matches the author: `git commit -s`.
 
+This repository is public, and so is every old commit. Before you push, run:
+
+```sh
+ci/public_tree_check.py --deny .planning/denylist.txt
+```
+
+It reads all history and fails on scratch folders, home directories, public IP addresses and tailnet host names. The deny list is a file of your own with the names and addresses you must not publish, one regular expression per line. Keep it out of git: `.planning/` is ignored. Without `--deny` the script runs the same checks as CI. For examples, use `192.0.2.0/24` addresses and `example.com` names.
+
 ## Signing identity on macOS
 
 On macOS the Daemon starts an Engine only when the Engine is signed with the same certificate as the Daemon itself. An unsigned or ad-hoc signed Daemon refuses every Engine. This is why a plain `cargo build` cannot bring up a Tunnel on macOS: the tests cover it, a real connection needs a signed build.

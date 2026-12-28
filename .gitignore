@@ -5,3 +5,6 @@
 /crates/tunnelkeeper-gui/gen/
 /crates/tunnelkeeper-gui/permissions/
 /.planning/
+/.scratch/
+/.archify/
+/.omc/

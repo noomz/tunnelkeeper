@@ -94,6 +94,7 @@ Each invariant names its test (automated) or checklist item (manual). V30 enforc
 - V51: Engine log lines never carry the username a Tunnel logs in with (charon, openvpn, openconnect redactors hold it per session, beside the secrets). test: `redactor_hides_username` (L0).
 - V52: Gateway host pin removed when its last Tunnel stops, also with the Gateway on the uplink subnet (kernel keeps a scoped ARP host route for it beside the pin); remove never reports ok while the pin stays. test: `gateway_pin_onlink_reverted` (L2 local, bridged macOS guest + LAN Gateway: `ci/l2/local.sh --bridged`).
 - V53: IKEv1 Aggressive start without `local_id` and with no source address towards the Gateway (wake before the network is back, no route) = transport failure: charon survives, Tunnel → `reconnecting`, retried; never `engine_crashed`. test: `ipsec_without_source_address_retries` (L2).
+- V54: Nothing private in what the repo publishes: no scratch, planning or agent folder, no home directory of a real user, no public IP outside the documentation ranges, no tailnet host in any file version, path or message reachable from any ref; built macOS binaries hold no home directory of the build machine. Client and site names cannot be listed in public: private deny list, see `docs/development.md`. test: `public_tree_check` (CI step, all history; `public_tree_check_test` = each kind fails), `package` (CI step: `packaging/macos/build.sh` refuses the app).
 
 ## §T — tasks
 
@@ -175,3 +176,4 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B60 | 2026-12-18 | `docs/l4-refgw.md` named `/var/run/tunnelkeeper/engines/charon` and `daemon.log`; real: `charon.<daemon pid>.<n>`, `launchd.log` | T70 |
 | B61 | 2026-12-28 | charon NULL deref in IKEv1 Aggressive without `local_id` when the kernel has no source address (reconnect on wake) → `engine_crashed`, no retry | V4,V34,V53,I.engine |
 | B62 | 2026-12-28 | Linux: `resolvconf` that exits before it reads stdin → EPIPE reported instead of its own error, child not reaped | I.os |
+| B63 | 2026-12-28 | macOS binaries held source paths of the build machine | V54 |
