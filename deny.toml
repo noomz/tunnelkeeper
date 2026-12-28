@@ -41,7 +41,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
     # Vulnerability (local denial of service), same path; no fixed 5.x exists. Also in .cargo/audit.toml.
-    # Ignoring the id hides zbus 6 too: [bans] refuses the vulnerable 6.x (issue #3).
+    # Ignoring the id hides zbus 6 too: [bans] refuses the vulnerable 6.x (issue #2).
     { id = "RUSTSEC-2026-0724", reason = "zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
 ]
 
