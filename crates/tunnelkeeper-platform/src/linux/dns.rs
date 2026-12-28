@@ -242,14 +242,15 @@ fn run_resolvconf(rc: &Path, args: &[&str], stdin: &str) -> io::Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    child
+    // It may exit before it reads: its own reason says more than our EPIPE.
+    let written = child
         .stdin
         .take()
         .expect("piped stdin")
-        .write_all(stdin.as_bytes())?;
+        .write_all(stdin.as_bytes());
     let out = child.wait_with_output()?;
     if out.status.success() {
-        Ok(())
+        written
     } else {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -662,10 +663,19 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Written by another process: a fork in a parallel test would inherit our
+    /// write fd, and exec refuses a file open for writing (ETXTBSY).
     fn write_script(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut install = Command::new("install")
+            .args(["-m", "755", "/dev/stdin"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = install.stdin.take().unwrap();
+        stdin.write_all(body.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(install.wait().unwrap().success());
     }
 
     #[test]
@@ -749,6 +759,18 @@ exit 2
         let logged = fs::read_to_string(&calls).unwrap();
         assert!(logged.contains("-x -a tunnelkeeper-tk0"));
         assert!(logged.contains("-d tunnelkeeper-tk0"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Input larger than the pipe holds, so the write always meets the exit.
+    #[test]
+    fn resolvconf_early_exit_keeps_its_reason() {
+        let dir = scratch("resolvconf-early-exit");
+        let rc = dir.join("resolvconf");
+        write_script(&rc, "#!/bin/sh\necho 'no such interface' >&2\nexit 1\n");
+        let err = run_resolvconf(&rc, &["-a", "tk0"], &"#".repeat(1 << 20)).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("no such interface"), "unexpected err: {msg}");
         fs::remove_dir_all(&dir).unwrap();
     }
 

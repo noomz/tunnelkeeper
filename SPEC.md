@@ -174,3 +174,4 @@ Short rows; full cause + fix per bug → [spec/B.md](spec/B.md). New bug: full r
 | B59 | 2026-12-18 | charon redactor never held the XAuth/EAP username → charon lines log it in clear (`launchd.log`) | V6,V51,T71 |
 | B60 | 2026-12-18 | `docs/l4-refgw.md` named `/var/run/tunnelkeeper/engines/charon` and `daemon.log`; real: `charon.<daemon pid>.<n>`, `launchd.log` | T70 |
 | B61 | 2026-12-28 | charon NULL deref in IKEv1 Aggressive without `local_id` when the kernel has no source address (reconnect on wake) → `engine_crashed`, no retry | V4,V34,V53,I.engine |
+| B62 | 2026-12-28 | Linux: `resolvconf` that exits before it reads stdin → EPIPE reported instead of its own error, child not reaped | I.os |
