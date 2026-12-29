@@ -19,4 +19,4 @@ openvpn     2.7.9  all   https://swupdate.openvpn.org/community/releases/openvpn
 # BE07D9FD54809AB2C4B0FF5F63762CDA67E2F359 David Woodhouse <dwmw2@infradead.org>
 openconnect 9.21   all   https://www.infradead.org/openconnect/download/openconnect-9.21.tar.gz  5b32369467db6e5f317aa1ed12cfcbb81ed00bdbc765450b6bfcbdc300944a58  .asc  COPYING.LGPL,json/LICENSE  LGPL-2.1-only AND BSD-2-Clause
 # 948F158A4E76A27BF3D07532DF42C170B34DBA77 Andreas Steffen <andreas.steffen@strongswan.org>
-strongswan  6.1.0  all   https://download.strongswan.org/strongswan-6.1.0.tar.bz2  fe6c97481298767213cfc2e9a1da29fdd8018d481ff4cb9cf0283099654f20d4  .sig  COPYING,LICENSE  GPL-2.0-or-later
+strongswan  6.2.0  all   https://download.strongswan.org/strongswan-6.2.0.tar.bz2  d67e527b9d5c4293e5f018e58736e2617f51a2c1761665ca1b6ff34cf3a0421c  .sig  COPYING,LICENSE  GPL-2.0-or-later
