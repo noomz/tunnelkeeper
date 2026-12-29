@@ -31,18 +31,15 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []
 
 [advisories]
-# Pulled in by Tauri 2 (tunnelkeeper-gui); no fixed or maintained replacement upstream yet. Unmaintained
-# notices, except RUSTSEC-2026-0724. Revisit when tauri/tray-icon move off gtk-rs 0.18.
+# Unmaintained notices only (no vulnerability), pulled in by Tauri 2 (tunnelkeeper-gui); no maintained
+# replacement upstream yet. Revisit when tauri/tray-icon move off gtk-rs 0.18.
 ignore = [
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error via glib-macros 0.18 (gtk3 tray on Linux, tauri tray-icon); build-time macro only" },
     # zbus 5 sub-crates folded back into zbus upstream; Linux-only, via tauri-plugin-single-instance (D-Bus
-    # hand-off of deep-link URLs to the running GUI, T5). Drop when single-instance moves to the merged zbus.
+    # hand-off of deep-link URLs to the running GUI, T5). Drop when single-instance moves to zbus 6 (issue #2).
     { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
-    # Vulnerability (local denial of service), same path; no fixed 5.x exists. Also in .cargo/audit.toml.
-    # Ignoring the id hides zbus 6 too: [bans] refuses the vulnerable 6.x (issue #2).
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5 in tauri-plugin-single-instance (Linux GUI only)" },
 ]
 
 [bans]

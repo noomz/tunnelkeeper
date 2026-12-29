@@ -1,3 +1,0 @@
-# cargo-audit. Same vulnerability exceptions as deny.toml [advisories], where the reasons are.
-[advisories]
-ignore = ["RUSTSEC-2026-0724"]
