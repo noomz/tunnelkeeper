@@ -41,11 +41,25 @@ expect() { # <ok|fail> <name> <report must hold> <report must not hold> [args...
 }
 
 fresh; expect ok "placeholders and documentation addresses" "public_tree_check: ok" ""
-for d in .scratch .planning .archify; do
+for d in .scratch .planning .archify .agents; do
   fresh; commit "$d/n.md" x n; expect fail "tracked $d" "$d: private folder" n.md
 done
 fresh; commit sub/.Codex/n.md x n; expect fail "nested agent folder, other case" "private folder" n.md
+fresh; commit sub/.Agents/n.md x n; expect fail "nested .agents folder, other case" "private folder" n.md
+fresh; commit .planning/private-site.md "see $home/notes" n
+expect fail "private-folder blob finding hides filename" "a path (not shown):1" private-site.md
+fresh; mkdir -p "$t/r/.agents"; printf 'cc -I%s/inc\n' "$home" >"$t/r/.agents/secret-client.md"
+git -C "$t/r" add -f .agents/secret-client.md
+got=ok; (cd "$t/r/.agents" && GIT_LITERAL_PATHSPECS=1 "$check") >"$t/out" 2>&1 || got=fail
+if [ "$got" = fail ] && grep -qF -- "a path (not shown):1" "$t/out" && ! grep -qF -- "secret-client.md" "$t/out"; then
+  echo "ok   staged file in private folder hides filename from subdirectory"
+else
+  echo "FAIL staged file in private folder hides filename from subdirectory: got $got"; sed 's/^/     /' "$t/out"; fails=1
+fi
 fresh; commit a.md "see $home/notes" n; expect fail "home directory" "a.md:1" jdoe
+fresh; commit a.md "cc -I$home/work/deps -L/home/$who/lib" n; expect fail "home directory in compiler flags" "a.md:1" jdoe
+fresh; commit a.md "cc -isystem$home/inc" n; expect fail "home directory in -isystem flag" "a.md:1" jdoe
+fresh; commit a.md "https://example.com/users/$who https://example.com/-api/users/$who my-site/home/$who" n; expect ok "URL or subpath users/home is not a home directory" "public_tree_check: ok" ""
 fresh; commit a.md "# via $dashed" n; expect fail "home directory written with dashes" "a.md:1" jdoe
 fresh; commit a.md "# via /tmp/-Users-$dotted-Projects-app/in.txt" n; expect fail "dashed home directory, dot in the name" "a.md:1" j.doe
 fresh; commit a.md "C:\\Users\\$who\\notes" n; expect fail "Windows home directory" "a.md:1" jdoe
@@ -70,8 +84,28 @@ fresh; printf 'ที่อยู่ของเกตเวย์ %s\n' "$v4" |
 expect fail "UTF-16 text that is not English" "th.txt:1" "$v4"
 fresh; printf 'gw %s\n\0' "$v4" >"$t/r/z.txt"; git -C "$t/r" add z.txt; git -C "$t/r" commit -qm n
 expect fail "text with a NUL byte" "z.txt:1" "$v4"
+fresh; printf 'บันทึกข้อผิดพลาดที่อยู่ที่ %s/work\n\0' "$home" >"$t/r/th-nul.txt"; git -C "$t/r" add th-nul.txt; git -C "$t/r" commit -qm n
+expect fail "UTF-8 non-English text with a stray NUL byte" "th-nul.txt:1" jdoe
+fresh; printf 'บันทึก\0-I%s/inc\n' "$home" >"$t/r/th-flag-nul.txt"; git -C "$t/r" add th-flag-nul.txt; git -C "$t/r" commit -qm n
+expect fail "UTF-8 text with NUL before compiler flag" "th-flag-nul.txt:1" jdoe
 fresh; commit a.md "ok" "built in $home/src"; expect fail "commit message" "commit message" jdoe
 fresh; git -C "$t/r" tag -a -m "from $v4" v1; expect fail "tag message" "tag message" "$v4"
+fresh; blob=$(printf 'x\n' | git -C "$t/r" hash-object -w --stdin)
+sub=$(printf '100644 blob %s\tsecret.md\n' "$blob" | git -C "$t/r" mktree)
+top=$(printf '100644 blob %s\t.keep\n040000 tree %s\t.scratch\n' "$blob" "$sub" | git -C "$t/r" mktree)
+git -C "$t/r" tag tree-only "$top"
+expect fail "private folder reachable only via tree tag with shared blob" ".scratch: private folder" secret.md
+fresh; empty=$(git -C "$t/r" mktree </dev/null)
+top=$(printf '040000 tree %s\t.agents\n' "$empty" | git -C "$t/r" mktree)
+git -C "$t/r" tag empty-tree-only "$top"
+expect fail "empty private folder reachable only via tree tag" ".agents: private folder" ""
+mkdir -p "$t/r/sub"
+got=ok; (cd "$t/r/sub" && "$check") >"$t/out" 2>&1 || got=fail
+if [ "$got" = fail ] && grep -qF -- ".agents: private folder" "$t/out"; then
+  echo "ok   tree tag scanned from a subdirectory"
+else
+  echo "FAIL tree tag scanned from a subdirectory: got $got"; sed 's/^/     /' "$t/out"; fails=1
+fi
 
 fresh; commit a.md "gw $v4" n; commit a.md "gw 192.0.2.1" n
 expect fail "removed by a later commit" "a.md:1" "$v4"
@@ -97,6 +131,32 @@ fresh; printf '# nothing\n' >"$t/deny"; expect fail "empty deny list" "has no pa
 
 fresh; commit a.md x n; git clone -q --depth 1 "file://$t/r" "$t/s"; rm -rf "$t/r"; mv "$t/s" "$t/r"
 expect fail "shallow clone" "shallow clone" ""
+fresh; got=ok; "$check" "$t/r/.git" >"$t/out" 2>&1 || got=fail
+if [ "$got" = ok ] && grep -qF -- "public_tree_check: ok" "$t/out"; then
+  echo "ok   .git directory argument works"
+else
+  echo "FAIL .git directory argument works: got $got"; sed 's/^/     /' "$t/out"; fails=1
+fi
+mkdir -p "$t/sp" "$t/sp "
+git init -q "$t/sp"; git -C "$t/sp" commit -q --allow-empty -m first
+git init -q "$t/sp "; git -C "$t/sp " commit -q --allow-empty -m first
+printf 'see %s/notes\n' "$home" >"$t/sp /a.md"; git -C "$t/sp " add a.md
+got=ok; "$check" "$t/sp " >"$t/out" 2>&1 || got=fail
+if [ "$got" = fail ] && grep -qF -- "a.md:1" "$t/out"; then
+  echo "ok   repository path with trailing space is preserved"
+else
+  echo "FAIL repository path with trailing space is preserved: got $got"; sed 's/^/     /' "$t/out"; fails=1
+fi
+fresh; git init -q "$t/r/inner"; git -C "$t/r/inner" commit -q --allow-empty -m inner
+mkdir -p "$t/r/inner/sub"
+printf 'see %s/path\n' "$home" >"$t/r/inner/a.md"
+git -C "$t/r/inner" add a.md
+got=ok; (cd "$t/r/inner/sub" && GIT_DIR=../.git GIT_WORK_TREE=.. "$check") >"$t/out" 2>&1 || got=fail
+if [ "$got" = fail ] && grep -qF -- "a.md:1" "$t/out" && ! grep -qF -- "$who" "$t/out"; then
+  echo "ok   relative GIT_DIR and GIT_WORK_TREE select nested repository"
+else
+  echo "FAIL relative GIT_DIR and GIT_WORK_TREE select nested repository: got $got"; sed 's/^/     /' "$t/out"; fails=1
+fi
 
 [ "$fails" -eq 0 ] && echo "public_tree_check_test: ok"
 exit "$fails"

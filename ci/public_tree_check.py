@@ -18,14 +18,18 @@ Usage: ci/public_tree_check.py [--deny <file>] [repo]
 """
 import argparse
 import ipaddress
+import os
 import re
 import subprocess
 import sys
 
-PRIVATE_DIRS = {".scratch", ".planning", ".archify", ".omc", ".claude", ".codex"}
+PRIVATE_DIRS = {".scratch", ".planning", ".archify", ".omc", ".claude", ".codex", ".agents"}
 PLACEHOLDER_USERS = {"a", "x", "user", "you", "runner"}
 SEP = r"(?:\\{0,2}/|\\{1,2}|%2F)"  # also Windows, JSON-escaped and URL-encoded
-HOME = re.compile(rf"(?<![\w.]){SEP}(?:Users|home){SEP}(\w[\w.-]*)|-Users-([\w.]+)-", re.I)
+HOME = re.compile(
+    rf"(?:(?<![\w.])|(?<![\w./-])-[A-Za-z]+){SEP}(?:Users|home){SEP}(\w[\w.-]*)|-Users-([\w.]+)-",
+    re.I,
+)
 TAILNET = re.compile(r"[\w-]+\\*\.ts\\*\.net\b", re.I)
 # after a dot only behind a word ("gw.192…"): SVG paths hold "c.5.5.4.4"
 IPV4 = re.compile(r"(?<!\d)(?<![^A-Za-z]\.)(?<![^A-Za-z][A-Za-z]\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
@@ -42,8 +46,15 @@ GLOBAL_V6 = ipaddress.ip_network("2000::/3")
 OPEN_V6 = [ipaddress.ip_network(n) for n in ("2000::/128", "2001:db8::/32", "3fff::/20")]
 
 
-def git(repo, *args, stdin=None):
-    return subprocess.run(["git", "-C", repo, *args], input=stdin, stdout=subprocess.PIPE, check=True).stdout
+def git(repo, *args, stdin=None, env=None):
+    return subprocess.run(
+        ["git", "-C", repo, *args], input=stdin, env=env, stdout=subprocess.PIPE, check=True
+    ).stdout
+
+
+def ls_files(repo, *args):
+    env = {k: v for k, v in os.environ.items() if k != "GIT_LITERAL_PATHSPECS"}
+    return git(repo, "ls-files", "--full-name", *args, "-z", "--", ":/", env=env)
 
 
 def real_user(m):
@@ -96,7 +107,7 @@ def objects(repo):
         found.setdefault(oid, path.decode(errors="replace"))
     for line in git(repo, "for-each-ref", "--format=%(objectname)").splitlines():
         found.setdefault(line, "")
-    for entry in git(repo, "ls-files", "-s", "-z").split(b"\0"):
+    for entry in ls_files(repo, "-s").split(b"\0"):
         if entry and not entry.startswith(b"160000"):
             meta, _, path = entry.partition(b"\t")
             found.setdefault(meta.split()[1], path.decode(errors="replace"))
@@ -105,7 +116,18 @@ def objects(repo):
 
 def paths(repo):
     names = git(repo, "log", "--all", "HEAD", "-m", "--root", "--format=", "--name-only", "-z")
-    names += b"\0" + git(repo, "ls-files", "-z")
+    names += b"\0" + ls_files(repo)
+    fmt = "%(objecttype) %(objectname) %(*objecttype) %(*objectname)"
+    for line in git(repo, "for-each-ref", f"--format={fmt}").splitlines():
+        parts = line.decode().split()
+        obj_type, oid = parts[0], parts[1]
+        if obj_type == "tag" and len(parts) >= 4:
+            obj_type, oid = parts[2], parts[3]
+        if obj_type == "tree":
+            for entry in git(repo, "ls-tree", "-r", "-t", "--full-tree", "-z", oid).split(b"\0"):
+                if entry:
+                    meta, _, path = entry.partition(b"\t")
+                    names += b"\0" + (path + b"/" if meta.split()[1] == b"tree" else path)
     return {n.decode(errors="replace").lstrip("\n") for n in names.split(b"\0")} - {""}
 
 
@@ -120,16 +142,23 @@ def contents(repo, ids):
         yield oid, kind.decode(), body
 
 
-def as_text(body):
-    """The text of a blob, or None for a binary file. UTF-16 and stray NUL bytes still count as text."""
+def as_texts(body):
+    """Text views of a blob, or () for a binary file. UTF-16 and stray NUL bytes still count as text."""
     if body.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return body.decode("utf-16", errors="replace")
+        return (body.decode("utf-16", errors="replace"),)
     if b"\0" not in body:
-        return body.decode(errors="replace")
+        return (body.decode(errors="replace"),)
     plain = body.replace(b"\0", b"")
+    try:
+        text = plain.decode("utf-8")
+        ctrl = sum(1 for c in text if ord(c) < 32 and c not in "\t\r\n")
+        if ctrl * 20 <= len(text):
+            return (body.decode("utf-8", errors="replace"), text)
+    except UnicodeDecodeError:
+        pass
     if len(plain.translate(None, PRINTABLE)) * 20 > len(plain):
-        return None
-    return plain.decode(errors="replace")
+        return ()
+    return (body.decode(errors="replace"), plain.decode(errors="replace"))
 
 
 def main():
@@ -145,9 +174,13 @@ def main():
     def broken(text):
         return [what for what, rx, hit in rules if any(hit(m) for m in rx.finditer(text))]
 
-    def shown(path):
-        return "a path (not shown)" if broken(path) else path
+    def has_private_dir(path):
+        return any(part.lower() in PRIVATE_DIRS for part in path.split("/")[:-1])
 
+    def shown(path):
+        return "a path (not shown)" if has_private_dir(path) or broken(path) else path
+
+    found = objects(a.repo)
     names = paths(a.repo)
     for name in names:
         parts = name.split("/")
@@ -160,22 +193,22 @@ def main():
         for what in broken(ref):
             bad.add(f"a ref name (not shown): {what}")
 
-    found = objects(a.repo)
     read = binary = 0
     for oid, kind, body in contents(a.repo, list(found)):
         if kind == "tree":
             continue
-        text = as_text(body)
-        if text is None:
+        texts = as_texts(body)
+        if not texts:
             binary += 1
             continue
         read += 1
         short = oid.decode()[:10]
         where = shown(found[oid]) if kind == "blob" else f"{kind} message"
-        for what, rx, hit in rules:
-            for m in rx.finditer(text):
-                if hit(m):
-                    bad.add(f"{where}:{text.count(chr(10), 0, m.start()) + 1} ({short}): {what}")
+        for text in texts:
+            for what, rx, hit in rules:
+                for m in rx.finditer(text):
+                    if hit(m):
+                        bad.add(f"{where}:{text.count(chr(10), 0, m.start()) + 1} ({short}): {what}")
 
     for line in sorted(bad):
         print(f"public_tree_check: FAIL. {line}", file=sys.stderr)
