@@ -114,11 +114,15 @@ make -j"$jobs" && make install
 log "openssl"
 prep openssl
 # Legacy provider stays built in (no-module): eap-mschapv2 needs MD4 + DES.
-./Configure --prefix="$engine_prefix/openssl" --libdir=lib \
-  --openssldir="$engine_sysconf/openssl" \
-  no-shared no-module no-tests no-docs no-apps
-make -j"$jobs"
-make install_sw DESTDIR="$work/openssl-root"
+# OpenSSL uses no $deps libs and embeds CPPFLAGS/LDFLAGS in crypto/buildinf.h (V54).
+(
+  unset CPPFLAGS LDFLAGS
+  ./Configure --prefix="$engine_prefix/openssl" --libdir=lib \
+    --openssldir="$engine_sysconf/openssl" \
+    no-shared no-module no-tests no-docs no-apps
+  make -j"$jobs"
+  make install_sw DESTDIR="$work/openssl-root"
+)
 cp -R "$work/openssl-root$engine_prefix/openssl/include/." "$deps/include/"
 cp -R "$work/openssl-root$engine_prefix/openssl/lib/." "$deps/lib/"
 for pc in "$deps"/lib/pkgconfig/{openssl,libssl,libcrypto}.pc; do
