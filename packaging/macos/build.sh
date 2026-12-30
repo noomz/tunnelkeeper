@@ -244,7 +244,7 @@ for f in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/* "$fw" "$fwb/Autoupdat
   [[ $flags == *"flags="*"(runtime)"* ]] || die "${f#"$app"/}: no hardened runtime"
 done
 minos_check "$app"
-for f in "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"; do
+for f in "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui" "$app"/Contents/Helpers/*; do
   ! LC_ALL=C grep -qaF "$HOME/" "$f" || die "${f#"$app"/} holds the home directory of this machine (V54)"
 done
 "$repo/ci/binary_link_check.sh" "$app/Contents/MacOS/tunnelkeeper" "$app/Contents/MacOS/tunnelkeeper-gui"
